@@ -92,6 +92,17 @@ pub fn is_tailscale_ipv4(ip: Ipv4Addr) -> bool {
     octets[0] == 100 && (64..=127).contains(&octets[1])
 }
 
+/// Overlay the built-in (userspace) Tailscale node's address on top of the
+/// addresses discovered on the operating system. The built-in address wins
+/// for advertising when it is connected; otherwise the system Tailscale
+/// adapter (if any) is used, so both modes work side by side.
+pub fn with_builtin_tailscale(system: &NetworkInfo, builtin_ip: Option<Ipv4Addr>) -> NetworkInfo {
+    NetworkInfo {
+        lan_ip: system.lan_ip,
+        tailscale_ip: builtin_ip.filter(|ip| is_tailscale_ipv4(*ip)).or(system.tailscale_ip),
+    }
+}
+
 /// RFC 1918 private LAN ranges: 10/8, 172.16/12 and 192.168/16.
 pub fn is_private_lan_ipv4(ip: Ipv4Addr) -> bool {
     let octets = ip.octets();
@@ -403,5 +414,33 @@ mod tests {
             pairing_uri(Ipv4Addr::new(100, 64, 1, 2), 8080, "012345"),
             "hometunes://pair?host=100.64.1.2&port=8080&code=012345"
         );
+    }
+
+    #[test]
+    fn builtin_tailscale_address_overrides_and_falls_back_to_system_adapter() {
+        let system = NetworkInfo {
+            lan_ip: Some(Ipv4Addr::new(192, 168, 1, 42)),
+            tailscale_ip: Some(Ipv4Addr::new(100, 80, 1, 2)),
+        };
+        let builtin = Ipv4Addr::new(100, 101, 102, 103);
+
+        let with_builtin = with_builtin_tailscale(&system, Some(builtin));
+        assert_eq!(with_builtin.lan_ip, system.lan_ip);
+        assert_eq!(with_builtin.tailscale_ip, Some(builtin));
+        assert_eq!(with_builtin.default_mode(), AccessMode::Anywhere);
+
+        let without_builtin = with_builtin_tailscale(&system, None);
+        assert_eq!(without_builtin, system);
+
+        // A bogus address from outside 100.64.0.0/10 is never advertised.
+        let bogus = with_builtin_tailscale(&system, Some(Ipv4Addr::new(192, 168, 1, 99)));
+        assert_eq!(bogus.tailscale_ip, system.tailscale_ip);
+
+        // Built-in Tailscale alone still makes Anywhere available (no LAN needed).
+        let no_system = NetworkInfo::default();
+        let only_builtin = with_builtin_tailscale(&no_system, Some(builtin));
+        assert_eq!(only_builtin.tailscale_ip, Some(builtin));
+        assert_eq!(only_builtin.default_mode(), AccessMode::Anywhere);
+        assert!(only_builtin.has_any());
     }
 }

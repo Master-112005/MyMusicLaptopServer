@@ -35,6 +35,9 @@ pub struct AppSettings {
     pub port: u16,
     #[serde(default)]
     pub pairing: PairingSettings,
+    /// Whether the built-in Tailscale node (no Tailscale app needed) is on.
+    #[serde(default)]
+    pub builtin_tailscale: bool,
 }
 
 impl Default for AppSettings {
@@ -43,6 +46,7 @@ impl Default for AppSettings {
             folder: None,
             port: DEFAULT_PORT,
             pairing: PairingSettings::default(),
+            builtin_tailscale: false,
         }
     }
 }
@@ -72,6 +76,17 @@ pub fn data_dir() -> PathBuf {
         return PathBuf::from(home).join(".config").join("HomeTunes");
     }
     std::env::temp_dir().join("HomeTunes")
+}
+
+/// `%LOCALAPPDATA%\HomeTunes` on Windows, for things that should not roam with
+/// a user profile (the built-in Tailscale node identity and its helper).
+pub fn local_data_dir() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if !local.is_empty() {
+            return PathBuf::from(local).join("HomeTunes");
+        }
+    }
+    data_dir()
 }
 
 /// Full path of the settings file in the given data directory.
@@ -155,11 +170,23 @@ mod tests {
         let settings = AppSettings {
             folder: Some(dir.path().join("Music")),
             port: 9123,
+            builtin_tailscale: true,
             ..AppSettings::default()
         };
         save_settings(&path, &settings).unwrap();
         let raw = fs::read(&path).unwrap();
         assert!(!raw.starts_with(&[0xEF, 0xBB, 0xBF]));
         assert_eq!(load_settings(&path), settings);
+
+        // Settings written by an older version without the built-in Tailscale
+        // field still load, with the switch safely off.
+        fs::write(
+            &path,
+            r#"{"folder":"C:\\Music","port":8080,"pairing":{"device_name":null,"key_hash":null}}"#,
+        )
+        .unwrap();
+        let old = load_settings(&path);
+        assert!(!old.builtin_tailscale);
+        assert_eq!(old.folder.as_deref(), Some(Path::new("C:\\Music")));
     }
 }

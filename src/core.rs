@@ -121,6 +121,23 @@ impl Core {
         Ok(())
     }
 
+    pub fn builtin_tailscale_enabled(&self) -> bool {
+        self.inner().settings.builtin_tailscale
+    }
+
+    /// Persist the built-in Tailscale switch. Node identity and sign-in state
+    /// live separately in the Tailscale state directory.
+    pub fn set_builtin_tailscale(&self, enabled: bool) -> Result<(), String> {
+        let mut inner = self.inner();
+        let previous = inner.settings.builtin_tailscale;
+        inner.settings.builtin_tailscale = enabled;
+        if let Err(error) = save_settings(&self.settings_path, &inner.settings) {
+            inner.settings.builtin_tailscale = previous;
+            return Err(format!("Could not save settings: {error}"));
+        }
+        Ok(())
+    }
+
     // ------------------------------------------------------------------
     // Pairing
     // ------------------------------------------------------------------

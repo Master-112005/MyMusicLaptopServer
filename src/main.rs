@@ -13,6 +13,7 @@ use hometunes_server::backend::{whole_seconds_remaining, Backend, Phase, ServerS
 use hometunes_server::core::Core;
 use hometunes_server::net::{self, AccessMode};
 use hometunes_server::settings::default_settings_path;
+use hometunes_server::tailscale::TailscaleStatus;
 use qrcode::QrCode;
 use std::time::Duration;
 
@@ -136,6 +137,9 @@ impl eframe::App for HomeTunesApp {
                         self.connection_card(ui, &view, running);
 
                         ui.add_space(10.0);
+                        self.tailscale_card(ui, &view);
+
+                        ui.add_space(10.0);
                         let pairing_rect = self.pairing_card(ui, &view, running, &core);
                         if std::mem::take(&mut self.scroll_to_pairing) {
                             // Bring the pairing code and QR into view right
@@ -153,7 +157,7 @@ impl eframe::App for HomeTunesApp {
                         ui.add_space(12.0);
                         ui.label(
                             RichText::new(
-                                "Settings and pairing are kept in %APPDATA%\\HomeTunes. Your music files are only ever read, never changed.",
+                                "Settings and pairing are kept in %APPDATA%\\HomeTunes. Built-in Tailscale keeps its node sign-in in %APPDATA%\\HomeTunes\\tailscale and unpacks its helper in %LOCALAPPDATA%\\HomeTunes\\bin. Your music files are only ever read, never changed.",
                             )
                             .size(11.5)
                             .color(TEXT_FAINT),
@@ -320,11 +324,19 @@ impl HomeTunesApp {
 
             ui.add_space(8.0);
             if view.network.tailscale_ip.is_none() {
-                hint_box(
-                    ui,
-                    "Tailscale not detected. To reach this laptop from anywhere, install Tailscale on the laptop and phone, sign in with the same account, and turn it on. Then stop the server if it is running, press Refresh network, and start it again. Until then, use Home Wi-Fi.",
-                    AMBER,
-                );
+                if view.tailscale_enabled {
+                    hint_box(
+                        ui,
+                        "Built-in Tailscale is on but not connected yet. Use Sign in in the Built-in Tailscale section below, then start (or keep using) the server. Until then, use Home Wi-Fi.",
+                        AMBER,
+                    );
+                } else {
+                    hint_box(
+                        ui,
+                        "Tailscale not detected. To reach this laptop from anywhere, turn on Built-in Tailscale below and sign in with the same account as the phone, or install Tailscale on this laptop and sign in. Then stop the server if it is running, press Refresh network, and start it again. Until then, use Home Wi-Fi.",
+                        AMBER,
+                    );
+                }
                 ui.add_space(8.0);
             }
 
@@ -440,6 +452,153 @@ impl HomeTunesApp {
                     self.backend.refresh_network();
                 }
             });
+        });
+    }
+
+    fn tailscale_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &hometunes_server::backend::ViewState,
+    ) {
+        let status = &view.tailscale;
+        card(ui, |ui| {
+            section_label(ui, "BUILT-IN TAILSCALE");
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Reach this laptop through Tailscale without installing the Tailscale app or running it as a Windows service. Turn it on and sign in with the same Tailscale account as your phone. Home Wi-Fi keeps working as before.",
+                    )
+                    .size(12.5)
+                    .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
+            ui.add_space(9.0);
+
+            let (status_text, status_tint) = tailscale_status_text(view.tailscale_enabled, status);
+            let (auth_text, auth_tint) = tailscale_auth_text(view.tailscale_enabled, status);
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 4.5, status_tint);
+                ui.label(
+                    RichText::new(format!("Tailscale: {status_text}"))
+                        .strong()
+                        .size(13.5)
+                        .color(status_tint),
+                );
+                ui.add_space(8.0);
+                let toggle_label = if view.tailscale_enabled {
+                    "Turn off"
+                } else {
+                    "Turn on"
+                };
+                let toggle_color = if view.tailscale_enabled {
+                    TEXT_PRIMARY
+                } else {
+                    ACCENT_DARK
+                };
+                let toggle = egui::Button::new(
+                    RichText::new(toggle_label).strong().color(toggle_color),
+                )
+                .fill(if view.tailscale_enabled { CARD_SOFT } else { ACCENT })
+                .stroke(if view.tailscale_enabled {
+                    Stroke::new(1.0, BORDER)
+                } else {
+                    Stroke::NONE
+                })
+                .corner_radius(10)
+                .min_size(egui::vec2(104.0, 34.0));
+                if ui.add(toggle).clicked() {
+                    self.backend.set_builtin_tailscale(!view.tailscale_enabled);
+                }
+            });
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(format!("Sign-in: {auth_text}"))
+                    .size(12.5)
+                    .color(auth_tint),
+            );
+
+            if view.tailscale_enabled && !status.connected && !status.auth_url.is_empty() {
+                ui.add_space(7.0);
+                ui.label(
+                    RichText::new(
+                        "Finish signing in with Tailscale in your browser. If the page did not open, use Sign in or copy this link:",
+                    )
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+                );
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(status.auth_url.clone())
+                            .monospace()
+                            .size(11.5)
+                            .color(BLUE),
+                    )
+                    .wrap(),
+                );
+            }
+
+            ui.add_space(9.0);
+            ui.horizontal(|ui| {
+                let sign_in_enabled = !(view.tailscale_enabled
+                    && status.connected
+                    && status.signed_in);
+                let sign_in_color = if sign_in_enabled { TEXT_PRIMARY } else { TEXT_FAINT };
+                let sign_in = egui::Button::new(
+                    RichText::new("Sign in").strong().color(sign_in_color),
+                )
+                .fill(CARD_SOFT)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(10)
+                .min_size(egui::vec2(108.0, 34.0));
+                if ui.add_enabled(sign_in_enabled, sign_in).clicked() {
+                    self.backend.tailscale_sign_in();
+                }
+
+                ui.add_space(4.0);
+                let sign_out_enabled = view.tailscale_enabled || status.signed_in;
+                let sign_out_color = if sign_out_enabled { TEXT_PRIMARY } else { TEXT_FAINT };
+                let sign_out = egui::Button::new(
+                    RichText::new("Sign out").strong().color(sign_out_color),
+                )
+                .fill(CARD_SOFT)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(10)
+                .min_size(egui::vec2(108.0, 34.0));
+                if ui.add_enabled(sign_out_enabled, sign_out).clicked() {
+                    self.backend.tailscale_sign_out();
+                }
+            });
+
+            let mut errors: Vec<String> = Vec::new();
+            if !status.error.trim().is_empty() {
+                errors.push(status.error.clone());
+            }
+            if !status.listener_error.trim().is_empty() {
+                errors.push(status.listener_error.clone());
+            }
+            if let Some(error) = &view.tailscale_bridge_error {
+                errors.push(error.clone());
+            }
+            if let Some(error) = &view.tailscale_open_error {
+                errors.push(error.clone());
+            }
+            if !errors.is_empty() {
+                ui.add_space(8.0);
+                hint_box(ui, &errors.join("\n"), RED);
+            }
+
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(
+                    "Built-in Tailscale keeps this computer signed in across restarts until you press Sign out. Signing out forgets the node identity on this computer and turns the switch off.",
+                )
+                .size(11.5)
+                .color(TEXT_FAINT),
+            );
         });
     }
 
@@ -837,6 +996,53 @@ fn status_pill(ui: &mut egui::Ui, status: ServerStatus) {
                 );
             });
         });
+}
+
+fn tailscale_status_text(enabled: bool, status: &TailscaleStatus) -> (String, Color32) {
+    if !enabled {
+        return ("Off".to_owned(), TEXT_MUTED);
+    }
+    if status.state == "NeedsLogin" {
+        return ("Sign in required".to_owned(), AMBER);
+    }
+    if status.state == "NeedsMachineAuth" {
+        return ("Waiting for approval in Tailscale".to_owned(), AMBER);
+    }
+    if !status.error.trim().is_empty() {
+        return (status.error.clone(), RED);
+    }
+    if status.connected || status.state == "Running" {
+        return match status.primary_tailscale_ip() {
+            Some(ip) => (format!("Connected \u{00b7} {ip}"), GREEN),
+            None => ("Connected".to_owned(), GREEN),
+        };
+    }
+    if status.state == "Stopped" && !status.running && !status.signed_in {
+        return ("Not signed in".to_owned(), TEXT_MUTED);
+    }
+    ("Connecting\u{2026}".to_owned(), BLUE)
+}
+
+fn tailscale_auth_text(enabled: bool, status: &TailscaleStatus) -> (String, Color32) {
+    if status.state == "NeedsLogin" {
+        return ("Sign in required".to_owned(), AMBER);
+    }
+    if status.state == "NeedsMachineAuth" {
+        return ("Waiting for Tailscale approval".to_owned(), AMBER);
+    }
+    if status.connected && status.signed_in {
+        return match status.primary_tailscale_ip() {
+            Some(ip) => (format!("Signed in \u{00b7} {ip}"), GREEN),
+            None => ("Signed in".to_owned(), GREEN),
+        };
+    }
+    if status.signed_in {
+        return ("Signed in".to_owned(), GREEN);
+    }
+    if enabled && (status.state == "Starting" || status.state == "NoState") {
+        return ("Checking\u{2026}".to_owned(), BLUE);
+    }
+    ("Not signed in".to_owned(), TEXT_MUTED)
 }
 
 fn mode_button(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> bool {

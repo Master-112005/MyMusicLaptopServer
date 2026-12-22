@@ -12,3 +12,4 @@ pub mod model;
 pub mod net;
 pub mod pairing;
 pub mod settings;
+pub mod tailscale;

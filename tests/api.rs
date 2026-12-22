@@ -274,6 +274,202 @@ async fn status_is_public_and_matches_the_contract() {
 }
 
 #[tokio::test]
+async fn media_endpoints_accept_query_key_and_cors() {
+    let server = TestServer::with_sample_library().await;
+    let key = server.pair("Media Phone").await;
+    let songs = server.core.songs_page(0, 100).2;
+    let midnight = find_song(&songs, "Midnight City");
+    let stream_path = format!("/api/v1/songs/{}/stream", midnight.id);
+    let cover_path = format!("/api/v1/songs/{}/cover", midnight.id);
+
+    // CORS preflight is answered for both media routes without a key.
+    for path in [&stream_path, &cover_path] {
+        let response = server
+            .client
+            .request(reqwest::Method::OPTIONS, server.url(path))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+            "*"
+        );
+        let methods = response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_METHODS)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(methods.contains("GET") && methods.contains("HEAD") && methods.contains("OPTIONS"));
+        let allowed_headers = response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(allowed_headers.contains("Range"));
+    }
+
+    // A plain media element cannot send Authorization; ?key= carries it instead.
+    let response = server
+        .client
+        .get(server.url(&stream_path))
+        .query(&[("key", key.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "audio/mpeg"
+    );
+    assert_eq!(
+        response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+        "*"
+    );
+    assert!(response
+        .headers()
+        .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("Content-Range"));
+    assert!(!response.bytes().await.unwrap().is_empty());
+
+    // HEAD and byte ranges work with the query key too, so seeking stays fast.
+    let response = server
+        .client
+        .head(server.url(&stream_path))
+        .query(&[("key", key.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::ACCEPT_RANGES).unwrap(),
+        "bytes"
+    );
+    assert_eq!(
+        response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+        "*"
+    );
+    assert!(response.bytes().await.unwrap().is_empty());
+
+    let response = server
+        .client
+        .get(server.url(&stream_path))
+        .query(&[("key", key.as_str())])
+        .header(header::RANGE, "bytes=0-15")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(response
+        .headers()
+        .get(header::CONTENT_RANGE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("bytes 0-15/"));
+    assert_eq!(
+        response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+        "*"
+    );
+    assert_eq!(response.bytes().await.unwrap().len(), 16);
+
+    // Cover art uses the same media auth and CORS headers.
+    let response = server
+        .client
+        .get(server.url(&cover_path))
+        .query(&[("key", key.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+    assert_eq!(
+        response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+        "*"
+    );
+    assert!(!response.bytes().await.unwrap().is_empty());
+
+    // Header auth still works on media and gets the same CORS headers.
+    let response = server
+        .client
+        .get(server.url(&stream_path))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+        "*"
+    );
+
+    // Missing, empty, or wrong query keys are rejected. A bad Authorization
+    // header is not rescued by a valid query key.
+    for query in [None, Some(""), Some("not-a-real-key")] {
+        for path in [&stream_path, &cover_path] {
+            let mut request = server.client.get(server.url(path));
+            if let Some(value) = query {
+                request = request.query(&[("key", value)]);
+            }
+            let response = request.send().await.unwrap();
+            assert_error(response, StatusCode::UNAUTHORIZED, "unauthorized").await;
+        }
+    }
+    let response = server
+        .client
+        .get(server.url(&stream_path))
+        .query(&[("key", key.as_str())])
+        .bearer_auth("not-a-real-key")
+        .send()
+        .await
+        .unwrap();
+    assert_error(response, StatusCode::UNAUTHORIZED, "unauthorized").await;
+
+    // Only media routes accept the query key. JSON endpoints still require
+    // the Authorization header.
+    for (method, path) in [
+        ("GET", "/api/v1/songs".to_owned()),
+        ("GET", "/api/v1/search?q=midnight".to_owned()),
+        ("DELETE", "/api/v1/pair".to_owned()),
+    ] {
+        let mut request = match method {
+            "GET" => server.client.get(server.url(&path)),
+            "DELETE" => server.client.delete(server.url(&path)),
+            other => panic!("unexpected method {other}"),
+        };
+        request = request.query(&[("key", key.as_str())]);
+        let response = request.send().await.unwrap();
+        assert_error(response, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    }
+
+    // Unpairing revokes the query key immediately.
+    let response = server
+        .client
+        .delete(server.url("/api/v1/pair"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = server
+        .client
+        .get(server.url(&stream_path))
+        .query(&[("key", key.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_error(response, StatusCode::UNAUTHORIZED, "unauthorized").await;
+}
+
+#[tokio::test]
 async fn protected_endpoints_require_a_valid_bearer_key() {
     let server = TestServer::with_sample_library().await;
     let songs = server.core.songs_page(0, 100).2;

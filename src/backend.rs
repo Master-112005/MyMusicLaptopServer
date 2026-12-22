@@ -9,9 +9,13 @@ use crate::api;
 use crate::core::Core;
 use crate::library::{scan_folder, ScanResult};
 use crate::net::{
-    bind_error_message, detect_network, AccessMode, NetworkInfo,
+    bind_error_message, detect_network, with_builtin_tailscale, AccessMode, NetworkInfo,
 };
-use crate::settings::AppSettings;
+use crate::settings::{data_dir, local_data_dir, AppSettings};
+use crate::tailscale::{
+    builtin_tailscale_ip, is_tailscale_login_url, open_auth_url, TailscaleControl,
+    TailscaleService, TailscaleStatus,
+};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,7 +23,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 /// Coarse lifecycle phase. The visible status also depends on scanning, the
@@ -71,8 +75,17 @@ pub struct ViewState {
     /// not override their choice with the "Anywhere when Tailscale is present"
     /// default.
     pub mode_explicit: bool,
-    /// Addresses to which the current server instance is bound.
+    /// Addresses to which the current server instance is bound (plus the
+    /// built-in Tailscale address, which is served through the helper).
     pub bound_addrs: Vec<Ipv4Addr>,
+    /// Whether the built-in Tailscale node is switched on.
+    pub tailscale_enabled: bool,
+    /// Latest built-in Tailscale node status.
+    pub tailscale: TailscaleStatus,
+    /// Error from the loopback forwarder used by built-in Tailscale.
+    pub tailscale_bridge_error: Option<String>,
+    /// Error opening the Tailscale sign-in page in the browser.
+    pub tailscale_open_error: Option<String>,
 }
 
 impl ViewState {
@@ -101,6 +114,9 @@ enum Command {
     Stop,
     Rescan,
     RemovePhone,
+    SetBuiltinTailscale(bool),
+    TailscaleSignIn,
+    TailscaleSignOut,
     Shutdown,
 }
 
@@ -118,6 +134,11 @@ enum Event {
     RescanDone {
         generation: u64,
         result: Result<ScanResult, String>,
+    },
+    TailscaleChanged,
+    TailnetBridgeEnded {
+        id: u64,
+        error: String,
     },
 }
 
@@ -141,11 +162,16 @@ pub struct Backend {
     commands: mpsc::UnboundedSender<Command>,
     runtime: Option<Runtime>,
     repaint: Option<RepaintFn>,
+    tailscale: Arc<dyn TailscaleControl>,
 }
 
 impl Backend {
     pub fn new(core: Arc<Core>, repaint: Option<RepaintFn>) -> Self {
-        Self::create(core, repaint, None)
+        let tailscale: Arc<dyn TailscaleControl> = Arc::new(TailscaleService::new_in(
+            &data_dir(),
+            &local_data_dir(),
+        ));
+        Self::create(core, repaint, None, tailscale, true)
     }
 
     /// Construct a backend with a fixed set of network addresses instead of
@@ -156,10 +182,33 @@ impl Backend {
         repaint: Option<RepaintFn>,
         network: NetworkInfo,
     ) -> Self {
-        Self::create(core, repaint, Some(network))
+        let tailscale: Arc<dyn TailscaleControl> = Arc::new(TailscaleService::new_in(
+            &data_dir(),
+            &local_data_dir(),
+        ));
+        Self::create(core, repaint, Some(network), tailscale, false)
     }
 
-    fn create(core: Arc<Core>, repaint: Option<RepaintFn>, pinned_network: Option<NetworkInfo>) -> Self {
+    /// Test hook: use a fixed network and a fake built-in Tailscale service so
+    /// the address switching and loopback forwarder can be tested without a
+    /// real Tailscale account.
+    #[doc(hidden)]
+    pub fn new_with_network_and_tailscale(
+        core: Arc<Core>,
+        repaint: Option<RepaintFn>,
+        network: NetworkInfo,
+        tailscale: Arc<dyn TailscaleControl>,
+    ) -> Self {
+        Self::create(core, repaint, Some(network), tailscale, false)
+    }
+
+    fn create(
+        core: Arc<Core>,
+        repaint: Option<RepaintFn>,
+        pinned_network: Option<NetworkInfo>,
+        tailscale: Arc<dyn TailscaleControl>,
+        allow_open_browser: bool,
+    ) -> Self {
         let settings: AppSettings = core.settings_snapshot();
         let network = pinned_network
             .clone()
@@ -175,6 +224,10 @@ impl Backend {
             access_mode,
             mode_explicit: false,
             bound_addrs: Vec::new(),
+            tailscale_enabled: settings.builtin_tailscale,
+            tailscale: tailscale.snapshot(),
+            tailscale_bridge_error: None,
+            tailscale_open_error: None,
         }));
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -188,13 +241,20 @@ impl Backend {
         let actor_core = core.clone();
         let actor_view = view.clone();
         let actor_repaint = repaint.clone();
+        let initial_network = pinned_network
+            .clone()
+            .unwrap_or_else(detect_network);
+        let actor_tailscale = tailscale.clone();
         runtime.spawn(async move {
             run_actor(
                 command_rx,
                 actor_core,
                 actor_view,
                 actor_repaint,
+                initial_network,
                 pinned_network,
+                actor_tailscale,
+                allow_open_browser,
             )
             .await;
         });
@@ -205,6 +265,7 @@ impl Backend {
             commands: command_tx,
             runtime: Some(runtime),
             repaint,
+            tailscale,
         }
     }
 
@@ -283,6 +344,21 @@ impl Backend {
         self.send(Command::RemovePhone);
     }
 
+    /// Turn the built-in Tailscale node on or off (persisted in settings).
+    pub fn set_builtin_tailscale(&self, enabled: bool) {
+        self.send(Command::SetBuiltinTailscale(enabled));
+    }
+
+    /// Start the built-in node (if needed) and open Tailscale's browser login.
+    pub fn tailscale_sign_in(&self) {
+        self.send(Command::TailscaleSignIn);
+    }
+
+    /// Stop the built-in node, forget its identity, and turn the switch off.
+    pub fn tailscale_sign_out(&self) {
+        self.send(Command::TailscaleSignOut);
+    }
+
     /// Selecting a mode only changes which address/QR is advertised; the
     /// server listens on both LAN and Tailscale addresses whenever available.
     pub fn set_access_mode(&self, mode: AccessMode) {
@@ -304,6 +380,8 @@ impl Backend {
 impl Drop for Backend {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Shutdown);
+        // Close the helper's stdin and make sure it exits with the app.
+        self.tailscale.shutdown();
         if let Some(runtime) = self.runtime.take() {
             // Never block window shutdown on a long scan or a sleeping keep-alive.
             runtime.shutdown_background();
@@ -315,6 +393,13 @@ impl Drop for Backend {
 // Actor
 // ----------------------------------------------------------------------
 
+struct TailnetBridge {
+    id: u64,
+    public_port: u16,
+    token: CancellationToken,
+    task: JoinHandle<()>,
+}
+
 struct Actor {
     core: Arc<Core>,
     view: Arc<Mutex<ViewState>>,
@@ -325,6 +410,19 @@ struct Actor {
     running: bool,
     rescanning: bool,
     pinned_network: Option<NetworkInfo>,
+    /// Addresses discovered on the operating system (or pinned by a test).
+    system_network: NetworkInfo,
+    /// Addresses bound directly at Start (system adapters only).
+    direct_addrs: Vec<Ipv4Addr>,
+    /// True once the library scan finished and the HTTP listeners are serving.
+    serving: bool,
+    tailscale: Arc<dyn TailscaleControl>,
+    allow_open_browser: bool,
+    tailscale_enabled: bool,
+    tailscale_login_requested: bool,
+    last_opened_auth_url: String,
+    tailnet_bridge: Option<TailnetBridge>,
+    next_bridge_id: u64,
 }
 
 async fn run_actor(
@@ -332,9 +430,17 @@ async fn run_actor(
     core: Arc<Core>,
     view: Arc<Mutex<ViewState>>,
     repaint: Option<RepaintFn>,
+    initial_network: NetworkInfo,
     pinned_network: Option<NetworkInfo>,
+    tailscale: Arc<dyn TailscaleControl>,
+    allow_open_browser: bool,
 ) {
     let (events, mut event_rx) = mpsc::unbounded_channel();
+    let notifier_events = events.clone();
+    tailscale.set_notifier(Arc::new(move || {
+        let _ = notifier_events.send(Event::TailscaleChanged);
+    }));
+    let tailscale_enabled = core.builtin_tailscale_enabled();
     let mut actor = Actor {
         core,
         view,
@@ -345,7 +451,24 @@ async fn run_actor(
         running: false,
         rescanning: false,
         pinned_network,
+        system_network: initial_network,
+        direct_addrs: Vec::new(),
+        serving: false,
+        tailscale: tailscale.clone(),
+        allow_open_browser,
+        tailscale_enabled,
+        tailscale_login_requested: false,
+        last_opened_auth_url: String::new(),
+        tailnet_bridge: None,
+        next_bridge_id: 0,
     };
+
+    if actor.tailscale_enabled {
+        actor.start_tailscale_service();
+        actor.refresh_tailscale_view();
+    } else {
+        actor.refresh_tailscale_view();
+    }
 
     loop {
         tokio::select! {
@@ -354,6 +477,7 @@ async fn run_actor(
                 match command {
                     Some(Command::Shutdown) | None => {
                         actor.cancel_work();
+                        actor.tailscale.shutdown();
                         break;
                     }
                     Some(command) => actor.handle_command(command).await,
@@ -361,7 +485,7 @@ async fn run_actor(
             }
             event = event_rx.recv() => {
                 match event {
-                    Some(event) => actor.handle_event(event),
+                    Some(event) => actor.handle_event(event).await,
                     None => break,
                 }
             }
@@ -374,6 +498,27 @@ impl Actor {
         self.pinned_network
             .clone()
             .unwrap_or_else(detect_network)
+    }
+
+    fn builtin_ip(&self) -> Option<Ipv4Addr> {
+        if !self.tailscale_enabled {
+            return None;
+        }
+        builtin_tailscale_ip(&self.tailscale.snapshot())
+    }
+
+    fn effective_network(&self) -> NetworkInfo {
+        with_builtin_tailscale(&self.system_network, self.builtin_ip())
+    }
+
+    fn bound_addrs_now(&self) -> Vec<Ipv4Addr> {
+        let mut out = self.direct_addrs.clone();
+        if let Some(ip) = self.builtin_ip() {
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+        out
     }
 
     fn edit_view(&self, edit: impl FnOnce(&mut ViewState)) {
@@ -398,6 +543,9 @@ impl Actor {
         }
         self.running = false;
         self.rescanning = false;
+        self.serving = false;
+        self.direct_addrs.clear();
+        self.stop_bridge(true);
     }
 
     fn enter_error(&mut self, message: String) {
@@ -407,6 +555,182 @@ impl Actor {
             view.scanning = false;
             view.error = Some(message);
             view.bound_addrs.clear();
+        });
+    }
+
+    /// Apply the latest built-in Tailscale snapshot to the window state and
+    /// recompute which address is advertised (falling back to the system
+    /// Tailscale adapter when the built-in node is off or not connected).
+    fn refresh_tailscale_view(&mut self) {
+        let status = self.tailscale.snapshot();
+        let builtin_ip = if self.tailscale_enabled {
+            builtin_tailscale_ip(&status)
+        } else {
+            None
+        };
+        let effective = with_builtin_tailscale(&self.system_network, builtin_ip);
+        let running = self.running;
+        let bound = self.bound_addrs_now();
+        let enabled = self.tailscale_enabled;
+        let listener_ready = status.listener_ready && status.listener_port == self.core.port();
+        let listener_error = status.listener_error.trim().to_owned();
+        self.edit_view(|view| {
+            view.tailscale_enabled = enabled;
+            view.tailscale = status;
+            let mode = choose_mode(view.access_mode, view.mode_explicit, &effective);
+            view.network = effective;
+            view.access_mode = mode;
+            if listener_ready {
+                view.tailscale_bridge_error = None;
+            } else if !listener_error.is_empty() {
+                view.tailscale_bridge_error = Some(listener_error);
+            }
+            if running {
+                view.bound_addrs = bound;
+            }
+        });
+        self.maybe_open_login();
+    }
+
+    /// Open Tailscale's login page once for each new URL, and only after the
+    /// user asked to enable or sign in (never spontaneously at launch).
+    fn maybe_open_login(&mut self) {
+        let status = self.tailscale.snapshot();
+        if status.is_connected() {
+            self.tailscale_login_requested = false;
+            self.last_opened_auth_url.clear();
+            return;
+        }
+        if !self.tailscale_enabled
+            || !self.tailscale_login_requested
+            || !matches!(status.state.as_str(), "NeedsLogin" | "NeedsMachineAuth")
+        {
+            return;
+        }
+        let url = status.auth_url.trim().to_owned();
+        if url.is_empty()
+            || url == self.last_opened_auth_url
+            || !is_tailscale_login_url(&url)
+        {
+            return;
+        }
+        self.last_opened_auth_url = url.clone();
+        if !self.allow_open_browser {
+            return;
+        }
+        let result = open_auth_url(&url);
+        self.edit_view(|view| {
+            view.tailscale_open_error = match &result {
+                Ok(()) => None,
+                Err(message) => Some(message.clone()),
+            };
+        });
+    }
+
+    /// Ask the helper to start the node. Failures from the helper are already
+    /// recorded in its status; transport failures are recorded in the snapshot.
+    fn start_tailscale_service(&mut self) {
+        let _ = self.tailscale.start();
+        let status = self.tailscale.snapshot();
+        self.edit_view(|view| view.tailscale = status);
+    }
+
+    fn stop_bridge(&mut self, clear_listener: bool) {
+        if let Some(bridge) = self.tailnet_bridge.take() {
+            bridge.token.cancel();
+            bridge.task.abort();
+            if clear_listener {
+                let _ = self.tailscale.clear_listener();
+            }
+        } else if clear_listener && self.tailscale_enabled {
+            // A listener may still be desired from before a failed start.
+            let _ = self.tailscale.clear_listener();
+        }
+    }
+
+    /// Keep the random loopback upstream listener and the helper's tailnet
+    /// listener in sync with the public port while the server is serving.
+    async fn ensure_bridge(&mut self) {
+        if !self.serving || !self.tailscale_enabled {
+            self.stop_bridge(true);
+            return;
+        }
+        let public_port = self.core.port();
+        if let Some(existing) = self.tailnet_bridge.as_ref() {
+            if existing.public_port == public_port {
+                return;
+            }
+        }
+        self.stop_bridge(true);
+
+        let listener = match TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                self.edit_view(|view| {
+                    view.tailscale_bridge_error = Some(format!(
+                        "Could not open the built-in Tailscale forwarder: {error}"
+                    ));
+                });
+                return;
+            }
+        };
+        let upstream_port = match listener.local_addr() {
+            Ok(address) => address.port(),
+            Err(error) => {
+                self.edit_view(|view| {
+                    view.tailscale_bridge_error = Some(format!(
+                        "Could not read the built-in Tailscale forwarder port: {error}"
+                    ));
+                });
+                return;
+            }
+        };
+
+        self.next_bridge_id = self.next_bridge_id.wrapping_add(1);
+        let id = self.next_bridge_id;
+        let token = CancellationToken::new();
+        let serve_token = token.clone();
+        let events = self.events.clone();
+        let app = api::router(self.core.clone());
+        let task = tokio::spawn(async move {
+            let result = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(serve_token.clone().cancelled_owned())
+            .await;
+            if !serve_token.is_cancelled() {
+                let error = match result {
+                    Ok(()) => "Built-in Tailscale forwarder stopped unexpectedly.".to_owned(),
+                    Err(error) => format!("Built-in Tailscale forwarder stopped: {error}"),
+                };
+                let _ = events.send(Event::TailnetBridgeEnded { id, error });
+            }
+        });
+        self.tailnet_bridge = Some(TailnetBridge {
+            id,
+            public_port,
+            token,
+            task,
+        });
+
+        let result = self.tailscale.set_listener(public_port, upstream_port);
+        let status = self.tailscale.snapshot();
+        let error = match result {
+            Ok(settled) => {
+                let listener_error = settled.listener_error.clone();
+                self.edit_view(|view| {
+                    view.tailscale = status;
+                    view.tailscale_bridge_error =
+                        (!listener_error.trim().is_empty()).then_some(listener_error);
+                });
+                return;
+            }
+            Err(message) => Some(message),
+        };
+        self.edit_view(|view| {
+            view.tailscale = status;
+            view.tailscale_bridge_error = error;
         });
     }
 
@@ -431,8 +755,83 @@ impl Actor {
                 Ok(()) => self.refresh_repaint(),
                 Err(message) => self.edit_view(|view| view.error = Some(message)),
             },
+            Command::SetBuiltinTailscale(enabled) => {
+                self.command_set_builtin_tailscale(enabled).await
+            }
+            Command::TailscaleSignIn => self.command_tailscale_sign_in().await,
+            Command::TailscaleSignOut => self.command_tailscale_sign_out().await,
             Command::Shutdown => self.cancel_work(),
         }
+    }
+
+    async fn command_set_builtin_tailscale(&mut self, enabled: bool) {
+        if enabled == self.tailscale_enabled {
+            return;
+        }
+        if let Err(message) = self.core.set_builtin_tailscale(enabled) {
+            self.edit_view(|view| view.error = Some(message));
+            return;
+        }
+        self.tailscale_enabled = enabled;
+        if enabled {
+            self.tailscale_login_requested = true;
+            self.last_opened_auth_url.clear();
+            self.edit_view(|view| {
+                view.tailscale_open_error = None;
+                view.tailscale_bridge_error = None;
+            });
+            self.start_tailscale_service();
+            self.refresh_tailscale_view();
+            self.ensure_bridge().await;
+        } else {
+            self.tailscale_login_requested = false;
+            self.last_opened_auth_url.clear();
+            self.stop_bridge(true);
+            let _ = self.tailscale.stop();
+            self.edit_view(|view| {
+                view.tailscale_open_error = None;
+                view.tailscale_bridge_error = None;
+            });
+            self.refresh_tailscale_view();
+        }
+    }
+
+    async fn command_tailscale_sign_in(&mut self) {
+        if !self.tailscale_enabled {
+            if let Err(message) = self.core.set_builtin_tailscale(true) {
+                self.edit_view(|view| view.error = Some(message));
+                return;
+            }
+            self.tailscale_enabled = true;
+            self.edit_view(|view| {
+                view.tailscale_open_error = None;
+                view.tailscale_bridge_error = None;
+            });
+        }
+        self.tailscale_login_requested = true;
+        self.last_opened_auth_url.clear();
+        let status = self.tailscale.snapshot();
+        if !status.running {
+            self.start_tailscale_service();
+        }
+        self.refresh_tailscale_view();
+        self.ensure_bridge().await;
+    }
+
+    async fn command_tailscale_sign_out(&mut self) {
+        self.tailscale_enabled = false;
+        if let Err(message) = self.core.set_builtin_tailscale(false) {
+            self.edit_view(|view| view.error = Some(message));
+        }
+        self.tailscale_login_requested = false;
+        self.last_opened_auth_url.clear();
+        self.stop_bridge(true);
+        let _ = self.tailscale.sign_out();
+        self.edit_view(|view| {
+            view.tailscale_open_error = None;
+            view.tailscale_bridge_error = None;
+        });
+        self.refresh_tailscale_view();
     }
 
     fn command_set_folder(&mut self, folder: PathBuf) {
@@ -476,7 +875,8 @@ impl Actor {
         if self.running {
             return;
         }
-        let network = self.network();
+        self.system_network = self.network();
+        let network = self.effective_network();
         self.edit_view(|view| {
             let mode = choose_mode(view.access_mode, view.mode_explicit, &network);
             view.network = network;
@@ -506,9 +906,13 @@ impl Actor {
             return;
         }
 
-        let network = self.network();
+        self.system_network = self.network();
+        let builtin_ip = self.builtin_ip();
+        let network = with_builtin_tailscale(&self.system_network, builtin_ip);
         let port = self.core.port();
-        let addrs = network.listen_addrs();
+        // Only real OS interfaces are bound directly. The built-in Tailscale
+        // address is served through the helper's tailnet listener.
+        let addrs = self.system_network.listen_addrs();
 
         // Show freshly detected network info and choose the advertised mode.
         let mode = {
@@ -523,17 +927,19 @@ impl Actor {
             self.enter_error("Port must be between 1 and 65535.".to_owned());
             return;
         }
-        if addrs.is_empty() {
+        if addrs.is_empty() && builtin_ip.is_none() {
+            let message = if self.tailscale_enabled {
+                "No network connection found. Connect to Wi-Fi, sign in to built-in Tailscale, then press Start again."
+            } else {
+                "No network connection found. Connect to Wi-Fi, or install and start Tailscale, then press Start again."
+            };
             self.cancel_work();
             self.edit_view(|view| {
                 view.network = network;
                 view.access_mode = mode;
                 view.phase = Phase::Error;
                 view.scanning = false;
-                view.error = Some(
-                    "No network connection found. Connect to Wi-Fi, or install and start Tailscale, then press Start again."
-                        .to_owned(),
-                );
+                view.error = Some(message.to_owned());
                 view.bound_addrs.clear();
             });
             return;
@@ -569,6 +975,9 @@ impl Actor {
         self.token = Some(token.clone());
         self.running = true;
         self.rescanning = false;
+        self.serving = false;
+        self.direct_addrs = addrs;
+        let bound_addrs = self.bound_addrs_now();
 
         self.edit_view(|view| {
             view.phase = Phase::Running;
@@ -576,7 +985,7 @@ impl Actor {
             view.error = None;
             view.network = network;
             view.access_mode = mode;
-            view.bound_addrs = addrs;
+            view.bound_addrs = bound_addrs;
         });
 
         let events = self.events.clone();
@@ -655,7 +1064,7 @@ impl Actor {
         });
     }
 
-    fn handle_event(&mut self, event: Event) {
+    async fn handle_event(&mut self, event: Event) {
         match event {
             Event::ScanDone {
                 generation,
@@ -669,26 +1078,34 @@ impl Actor {
                 match result {
                     Ok(scan) => {
                         self.core.replace_library(scan);
+                        self.serving = true;
                         self.edit_view(|view| {
                             view.phase = Phase::Running;
                             view.scanning = false;
                             view.error = None;
+                            view.bound_addrs = self.bound_addrs_now();
                         });
 
                         let Some(token) = self.token.clone() else {
                             return;
                         };
-                        let core = self.core.clone();
-                        let events = self.events.clone();
-                        tokio::spawn(async move {
-                            let result = serve_listeners(listeners, core, token.clone()).await;
-                            if !token.is_cancelled() {
-                                let error = result.err().unwrap_or_else(|| {
-                                    "The server stopped unexpectedly.".to_owned()
-                                });
-                                let _ = events.send(Event::ServerEnded { generation, error });
-                            }
-                        });
+                        if !listeners.is_empty() {
+                            let core = self.core.clone();
+                            let events = self.events.clone();
+                            tokio::spawn(async move {
+                                let result = serve_listeners(listeners, core, token.clone()).await;
+                                if !token.is_cancelled() {
+                                    let error = result.err().unwrap_or_else(|| {
+                                        "The server stopped unexpectedly.".to_owned()
+                                    });
+                                    let _ = events.send(Event::ServerEnded { generation, error });
+                                }
+                            });
+                        }
+                        // With built-in Tailscale on, also serve the HTTP API on
+                        // the random loopback port the helper forwards tailnet
+                        // connections to (even when the node is still connecting).
+                        self.ensure_bridge().await;
                     }
                     Err(message) => self.enter_error(message),
                 }
@@ -715,6 +1132,19 @@ impl Actor {
                         view.scanning = false;
                         view.error = Some(message);
                     }),
+                }
+            }
+            Event::TailscaleChanged => {
+                self.refresh_tailscale_view();
+                self.ensure_bridge().await;
+            }
+            Event::TailnetBridgeEnded { id, error } => {
+                if self.tailnet_bridge.as_ref().map(|bridge| bridge.id) == Some(id) {
+                    self.tailnet_bridge = None;
+                    let _ = self.tailscale.clear_listener();
+                    self.edit_view(|view| {
+                        view.tailscale_bridge_error = Some(error);
+                    });
                 }
             }
         }
