@@ -1,0 +1,698 @@
+//! HTTP API (`/api/v1`) built with axum.
+//!
+//! Public endpoints: `GET /status`, `POST /pair`. Every other endpoint requires
+//! `Authorization: Bearer <key>`. The media endpoints (`/stream` and `/cover`)
+//! also accept `?key=<key>` because `<audio>` and `<img>` elements cannot set
+//! request headers; they send CORS headers so a webview can use them directly.
+//! Audio is served by tower-http's `ServeFile` (Range support, 64 KiB chunked
+//! reads); a thin body wrapper aborts in-flight streams as soon as the paired
+//! phone is removed.
+
+use crate::core::{Core, UnpairError};
+use crate::library::read_cover;
+use crate::model::{
+    ErrorResponse, OkResponse, PairRequest, PairResponse, SongListResponse, StatusResponse,
+    SERVER_NAME, SERVER_VERSION,
+};
+use crate::net::is_allowed_peer;
+use crate::pairing::PairError;
+use axum::body::Body;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
+use axum::http::header::{self, HeaderName, HeaderValue};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use bytes::Bytes;
+use http_body::{Body as HttpBody, Frame, SizeHint};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+pub const DEFAULT_PAGE_LIMIT: usize = 100;
+pub const MAX_PAGE_LIMIT: usize = 1000;
+pub const MAX_DEVICE_NAME_CHARS: usize = 80;
+
+/// Build the complete axum router. Peer filtering is applied to every route.
+pub fn router(core: Arc<Core>) -> Router {
+    Router::new()
+        .route("/api/v1/status", get(status))
+        .route("/api/v1/pair", post(pair).delete(unpair))
+        .route("/api/v1/songs", get(list_songs))
+        .route("/api/v1/search", get(search_songs))
+        .route(
+            "/api/v1/songs/{id}/stream",
+            get(stream_song).options(media_preflight),
+        )
+        .route(
+            "/api/v1/songs/{id}/cover",
+            get(cover_song).options(media_preflight),
+        )
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        .layer(middleware::map_response(utf8_json_charset))
+        .layer(middleware::from_fn(restrict_peer))
+        .with_state(core)
+}
+
+/// Every JSON response (success or error) gets an explicit `charset=utf-8`.
+/// JSON is UTF-8 by default, but a few older clients (notably Windows
+/// PowerShell 5.1) only decode it correctly when the header says so.
+async fn utf8_json_charset(mut response: Response) -> Response {
+    let is_plain_json = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"application/json"));
+    if is_plain_json {
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        );
+    }
+    response
+}
+
+/// Only private LAN, Tailscale, IPv6 private/link-local and loopback peers are
+/// served. This is defence in depth on top of binding only to those interfaces.
+async fn restrict_peer(request: Request, next: Next) -> Response {
+    let peer_ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
+    match peer_ip {
+        Some(ip) if is_allowed_peer(ip) => next.run(request).await,
+        _ => ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Connections are only accepted from private LAN, Tailscale, or localhost addresses.",
+        )
+        .into_response(),
+    }
+}
+
+// ----------------------------------------------------------------------
+// Error type
+// ----------------------------------------------------------------------
+
+#[derive(Debug)]
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            headers: Vec::new(),
+        }
+    }
+
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
+    }
+
+    fn unauthorized(message: impl Into<String>) -> Self {
+        let mut error = Self::new(StatusCode::UNAUTHORIZED, "unauthorized", message);
+        error
+            .headers
+            .push((header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer")));
+        error
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", message)
+    }
+
+    fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.headers.push((name, value));
+        self
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = ErrorResponse {
+            error: self.code.to_owned(),
+            message: self.message,
+        };
+        let mut response = (self.status, Json(body)).into_response();
+        for (name, value) in self.headers {
+            response.headers_mut().insert(name, value);
+        }
+        response
+    }
+}
+
+async fn not_found() -> ApiError {
+    ApiError::not_found("The requested endpoint does not exist.")
+}
+
+async fn method_not_allowed() -> ApiError {
+    ApiError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        "This HTTP method is not allowed for this endpoint.",
+    )
+}
+
+// ----------------------------------------------------------------------
+// Authentication helpers
+// ----------------------------------------------------------------------
+
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+fn authorize(core: &Core, headers: &HeaderMap) -> Result<u64, ApiError> {
+    let Some(token) = bearer_token(headers) else {
+        return Err(ApiError::unauthorized(
+            "Missing API key. Send an Authorization: Bearer <key> header.",
+        ));
+    };
+    core.authenticate(token).map_err(|_| {
+        ApiError::unauthorized("The API key is invalid or this phone has been unpaired.")
+    })
+}
+
+/// Media requests may carry the key as `?key=<key>` instead of a header.
+/// This exists for `<audio>`/`<img>` elements in the phone app, which cannot
+/// attach an Authorization header. Only the stream and cover routes use it.
+fn media_authorize(
+    core: &Core,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> Result<u64, ApiError> {
+    if let Some(token) = bearer_token(headers) {
+        return core.authenticate(token).map_err(|_| {
+            ApiError::unauthorized("The API key is invalid or this phone has been unpaired.")
+        });
+    }
+    let Some(token) = query
+        .get("key")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    else {
+        return Err(ApiError::unauthorized(
+            "Missing API key. Send an Authorization: Bearer <key> header or ?key=<key>.",
+        ));
+    };
+    core.authenticate(token).map_err(|_| {
+        ApiError::unauthorized("The API key is invalid or this phone has been unpaired.")
+    })
+}
+
+/// CORS allow headers for direct media playback from the Android webview
+/// (`https://localhost`) against the server's LAN address.
+fn add_media_cors(headers: &mut HeaderMap) {
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, HEAD, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("Range, Authorization, If-Range"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("Content-Length, Content-Range, Accept-Ranges, Content-Type"),
+    );
+    headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+}
+
+async fn media_preflight() -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::NO_CONTENT;
+    add_media_cors(response.headers_mut());
+    response
+}
+
+// ----------------------------------------------------------------------
+// Public endpoints
+// ----------------------------------------------------------------------
+
+async fn status(State(core): State<Arc<Core>>) -> Json<StatusResponse> {
+    Json(StatusResponse {
+        name: SERVER_NAME.to_owned(),
+        version: SERVER_VERSION.to_owned(),
+        paired: core.is_paired(),
+    })
+}
+
+fn sanitize_device_name(raw: &str) -> Result<String, ApiError> {
+    let without_controls: String = raw.chars().filter(|character| !character.is_control()).collect();
+    let trimmed = without_controls.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::bad_request(
+            "device_name must not be empty.",
+        ));
+    }
+    if trimmed.chars().count() > MAX_DEVICE_NAME_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "device_name must be {MAX_DEVICE_NAME_CHARS} characters or fewer."
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+async fn pair(
+    State(core): State<Arc<Core>>,
+    payload: Result<Json<PairRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match payload {
+        Ok(payload) => payload,
+        Err(rejection) => {
+            return ApiError::new(
+                rejection.status(),
+                "bad_request",
+                format!("Invalid JSON body: {}", rejection.body_text()),
+            )
+            .into_response();
+        }
+    };
+
+    let device_name = match sanitize_device_name(&request.device_name) {
+        Ok(name) => name,
+        Err(error) => return error.into_response(),
+    };
+
+    match core.pair(request.code.trim(), &device_name) {
+        Ok(key) => Json(PairResponse { key }).into_response(),
+        Err(PairError::AlreadyPaired) => ApiError::new(
+            StatusCode::CONFLICT,
+            "already_paired",
+            "This server is already paired with a phone. Remove the phone before pairing another.",
+        )
+        .into_response(),
+        Err(PairError::WrongCode) => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_code",
+            "The pairing code is incorrect.",
+        )
+        .into_response(),
+        Err(PairError::TooManyAttempts { retry_after_secs }) => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_attempts",
+            format!(
+                "Too many wrong codes. A new code was generated; try again in {retry_after_secs} seconds."
+            ),
+        )
+        .with_header(
+            header::RETRY_AFTER,
+            HeaderValue::from_str(&retry_after_secs.to_string())
+                .unwrap_or_else(|_| HeaderValue::from_static("60")),
+        )
+        .into_response(),
+        Err(PairError::Storage(message)) => {
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", message).into_response()
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// Protected endpoints
+// ----------------------------------------------------------------------
+
+async fn unpair(State(core): State<Arc<Core>>, headers: HeaderMap) -> Response {
+    let Some(token) = bearer_token(&headers) else {
+        return ApiError::unauthorized(
+            "Missing API key. Send an Authorization: Bearer <key> header.",
+        )
+        .into_response();
+    };
+
+    match core.unpair_with_key(token) {
+        Ok(()) => Json(OkResponse { ok: true }).into_response(),
+        Err(UnpairError::Unauthorized) => {
+            // Return the same message as all other failed authentications.
+            authorize(&core, &headers)
+                .err()
+                .unwrap_or_else(|| ApiError::unauthorized("The API key is invalid."))
+                .into_response()
+        }
+        Err(UnpairError::Storage(message)) => {
+            // The key is invalidated in memory even though saving failed.
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", message).into_response()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Paging {
+    offset: usize,
+    limit: usize,
+}
+
+fn parse_paging(params: &HashMap<String, String>) -> Result<Paging, ApiError> {
+    let offset = match params.get("offset") {
+        None => 0,
+        Some(text) => text
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| ApiError::bad_request("offset must be a non-negative integer."))?,
+    };
+    let limit = match params.get("limit") {
+        None => DEFAULT_PAGE_LIMIT,
+        Some(text) => text
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| ApiError::bad_request("limit must be a non-negative integer."))?,
+    };
+    Ok(Paging {
+        offset,
+        limit: limit.min(MAX_PAGE_LIMIT),
+    })
+}
+
+fn parse_query(
+    query: Result<Query<HashMap<String, String>>, QueryRejection>,
+) -> Result<HashMap<String, String>, ApiError> {
+    query
+        .map(|Query(params)| params)
+        .map_err(|rejection| ApiError::bad_request(format!("Invalid query string: {}", rejection.body_text())))
+}
+
+async fn list_songs(
+    State(core): State<Arc<Core>>,
+    headers: HeaderMap,
+    query: Result<Query<HashMap<String, String>>, QueryRejection>,
+) -> Result<Json<SongListResponse>, ApiError> {
+    authorize(&core, &headers)?;
+    let params = parse_query(query)?;
+    let paging = parse_paging(&params)?;
+    let (total, library_version, songs) = core.songs_page(paging.offset, paging.limit);
+    Ok(Json(SongListResponse {
+        total,
+        library_version,
+        songs,
+    }))
+}
+
+async fn search_songs(
+    State(core): State<Arc<Core>>,
+    headers: HeaderMap,
+    query: Result<Query<HashMap<String, String>>, QueryRejection>,
+) -> Result<Json<SongListResponse>, ApiError> {
+    authorize(&core, &headers)?;
+    let params = parse_query(query)?;
+    let paging = parse_paging(&params)?;
+    let text = params.get("q").map(String::as_str).unwrap_or("");
+    let (total, library_version, songs) = core.search(text, paging.offset, paging.limit);
+    Ok(Json(SongListResponse {
+        total,
+        library_version,
+        songs,
+    }))
+}
+
+// ----------------------------------------------------------------------
+// Streaming with Range support and revocation
+// ----------------------------------------------------------------------
+
+struct StreamGuard {
+    core: Arc<Core>,
+    active: bool,
+}
+
+impl StreamGuard {
+    fn new(core: Arc<Core>) -> Self {
+        core.stream_started();
+        Self { core, active: true }
+    }
+
+    fn release(&mut self) {
+        if self.active {
+            self.active = false;
+            self.core.stream_finished();
+        }
+    }
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Wraps tower-http's file body. Before every chunk it checks whether the
+/// pairing epoch that authorized this stream is still current. Removing the
+/// phone changes the epoch, so in-flight downloads end at the next poll and the
+/// stream guard is released immediately.
+struct GuardedBody<B> {
+    inner: B,
+    core: Arc<Core>,
+    epoch: u64,
+    guard: Option<StreamGuard>,
+    terminated: bool,
+}
+
+impl<B> GuardedBody<B> {
+    fn new(inner: B, core: Arc<Core>, epoch: u64, guard: StreamGuard) -> Self {
+        Self {
+            inner,
+            core,
+            epoch,
+            guard: Some(guard),
+            terminated: false,
+        }
+    }
+
+    fn terminate(&mut self) {
+        self.terminated = true;
+        if let Some(mut guard) = self.guard.take() {
+            guard.release();
+        }
+    }
+}
+
+impl<B> HttpBody for GuardedBody<B>
+where
+    B: HttpBody<Data = Bytes> + Unpin,
+{
+    type Data = Bytes;
+    type Error = B::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        if this.terminated {
+            return Poll::Ready(None);
+        }
+        if !this.core.stream_authorized(this.epoch) {
+            this.terminate();
+            return Poll::Ready(None);
+        }
+        match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Ready(Some(Ok(frame))) => Poll::Ready(Some(Ok(frame))),
+            Poll::Ready(Some(Err(error))) => {
+                this.terminate();
+                Poll::Ready(Some(Err(error)))
+            }
+            Poll::Ready(None) => {
+                this.terminate();
+                Poll::Ready(None)
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.terminated || self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        if self.terminated {
+            SizeHint::with_exact(0)
+        } else {
+            self.inner.size_hint()
+        }
+    }
+}
+
+async fn stream_song(
+    State(core): State<Arc<Core>>,
+    AxumPath(id): AxumPath<String>,
+    query: Result<Query<HashMap<String, String>>, QueryRejection>,
+    request: Request,
+) -> Response {
+    let query = match parse_query(query) {
+        Ok(query) => query,
+        Err(error) => return error.into_response(),
+    };
+    let epoch = match media_authorize(&core, request.headers(), &query) {
+        Ok(epoch) => epoch,
+        Err(error) => return error.into_response(),
+    };
+
+    let Some(entry) = core.resolve_song(&id) else {
+        return ApiError::not_found(
+            "Song not found. It may have been removed from the music folder; try Rescan.",
+        )
+        .into_response();
+    };
+
+    let is_head = request.method() == Method::HEAD;
+
+    // ServeFile from tower-http handles Range / If-Range, 200, 206 and 416 and
+    // reads the file in chunks through a ReaderStream.
+    let serve_file = ServeFile::new(&entry.path);
+    let response = match serve_file.oneshot(request).await {
+        Ok(response) => response,
+        Err(infallible) => match infallible {},
+    };
+
+    let status = response.status();
+    let (mut parts, body) = response.into_parts();
+
+    if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        let content_range = parts.headers.get(header::CONTENT_RANGE).cloned();
+        let accept_ranges = parts.headers.get(header::ACCEPT_RANGES).cloned();
+        let mut error = ApiError::new(
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "range_not_satisfiable",
+            "The requested byte range cannot be satisfied for this file.",
+        )
+        .into_response();
+        if let Some(value) = content_range {
+            error.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
+        if let Some(value) = accept_ranges {
+            error.headers_mut().insert(header::ACCEPT_RANGES, value);
+        }
+        add_media_cors(error.headers_mut());
+        return error;
+    }
+
+    if status == StatusCode::NOT_FOUND {
+        return ApiError::not_found("The song file is no longer available on disk.").into_response();
+    }
+
+    if status == StatusCode::PRECONDITION_FAILED {
+        return ApiError::new(
+            status,
+            "precondition_failed",
+            "A conditional request header could not be satisfied.",
+        )
+        .into_response();
+    }
+
+    if !matches!(
+        status,
+        StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::NOT_MODIFIED
+    ) {
+        return ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "serve_error",
+            format!("The song file could not be served (HTTP {}).", status.as_u16()),
+        )
+        .into_response();
+    }
+
+    // Make the audio type explicit and advertise Range support even if a
+    // particular ServeFile branch omitted it.
+    if matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
+        if let Ok(value) = HeaderValue::from_str(&entry.song.mime) {
+            parts.headers.insert(header::CONTENT_TYPE, value);
+        }
+        parts
+            .headers
+            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    }
+    add_media_cors(&mut parts.headers);
+
+    if is_head || status == StatusCode::NOT_MODIFIED {
+        return Response::from_parts(parts, Body::empty());
+    }
+
+    let guard = StreamGuard::new(core.clone());
+    let guarded = GuardedBody::new(body, core.clone(), epoch, guard);
+    Response::from_parts(parts, Body::new(guarded))
+}
+
+async fn cover_song(
+    State(core): State<Arc<Core>>,
+    AxumPath(id): AxumPath<String>,
+    query: Result<Query<HashMap<String, String>>, QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    let query = match parse_query(query) {
+        Ok(query) => query,
+        Err(error) => return error.into_response(),
+    };
+    if let Err(error) = media_authorize(&core, &headers, &query) {
+        return error.into_response();
+    }
+
+    let Some(entry) = core.resolve_song(&id) else {
+        return ApiError::not_found(
+            "Song not found. It may have been removed from the music folder; try Rescan.",
+        )
+        .into_response();
+    };
+
+    let path = entry.path.clone();
+    let cover = match tokio::task::spawn_blocking(move || read_cover(&path)).await {
+        Ok(cover) => cover,
+        Err(_) => {
+            return ApiError::internal("Reading the embedded cover failed unexpectedly.")
+                .into_response()
+        }
+    };
+
+    let Some(cover) = cover else {
+        return ApiError::new(
+            StatusCode::NOT_FOUND,
+            "cover_not_found",
+            "This song has no embedded cover image.",
+        )
+        .into_response();
+    };
+
+    let content_type = HeaderValue::from_str(&cover.mime)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let length = cover.data.len().to_string();
+    let mut response = Response::new(Body::from(cover.data));
+    *response.status_mut() = StatusCode::OK;
+    let response_headers = response.headers_mut();
+    response_headers.insert(header::CONTENT_TYPE, content_type);
+    if let Ok(value) = HeaderValue::from_str(&length) {
+        response_headers.insert(header::CONTENT_LENGTH, value);
+    }
+    response_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    add_media_cors(response_headers);
+    response
+}
+

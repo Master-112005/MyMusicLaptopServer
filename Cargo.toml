@@ -1,0 +1,46 @@
+[package]
+name = "hometunes-server"
+version = "0.1.0"
+edition = "2021"
+description = "HomeTunes - a small Windows music server for one paired phone on the local network"
+license = "MIT"
+
+[lib]
+name = "hometunes_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "HomeTunes"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8.9", features = ["json"] }
+bytes = "1"
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+hex = "0.4"
+http = "1"
+http-body = "1"
+local-ip-address = "0.6.15"
+lofty = "0.26.0"
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
+rand = "0.9"
+rfd = "0.18.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "sync", "signal", "time"] }
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7.1", features = ["fs"] }
+unicode-normalization = "0.1"
+walkdir = "2"
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "stream"] }
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
