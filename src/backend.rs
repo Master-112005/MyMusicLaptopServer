@@ -425,6 +425,7 @@ struct Actor {
     next_bridge_id: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_actor(
     mut commands: mpsc::UnboundedReceiver<Command>,
     core: Arc<Core>,

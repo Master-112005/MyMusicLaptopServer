@@ -580,10 +580,11 @@ impl TailscaleControl for TailscaleService {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let signed_in = status.signed_in;
-            let mut next = TailscaleStatus::default();
-            next.error = message.to_owned();
-            next.signed_in = signed_in;
-            *status = next;
+            *status = TailscaleStatus {
+                error: message.to_owned(),
+                signed_in,
+                ..TailscaleStatus::default()
+            };
         }
         notify(&self.shared);
     }
@@ -791,9 +792,11 @@ fn handle_helper_exit(shared: &Arc<Shared>, generation: u64) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let signed_in = current.signed_in;
-        let mut next = TailscaleStatus::default();
-        next.signed_in = signed_in;
-        next.error = "The built-in Tailscale helper exited unexpectedly.".to_owned();
+        let next = TailscaleStatus {
+            signed_in,
+            error: "The built-in Tailscale helper exited unexpectedly.".to_owned(),
+            ..TailscaleStatus::default()
+        };
         if *current != next {
             *current = next;
             status_changed = true;
