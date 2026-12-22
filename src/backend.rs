@@ -811,10 +811,11 @@ impl Actor {
         }
         self.tailscale_login_requested = true;
         self.last_opened_auth_url.clear();
-        let status = self.tailscale.snapshot();
-        if !status.running {
-            self.start_tailscale_service();
-        }
+        // Always ask the helper for a fresh snapshot. If it is already running
+        // this is a no-op on the Go side and immediately returns the current
+        // `NeedsLogin` status and login URL, so Sign in never relies on a
+        // status event that may have been missed.
+        self.start_tailscale_service();
         self.refresh_tailscale_view();
         self.ensure_bridge().await;
     }

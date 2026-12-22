@@ -531,7 +531,7 @@ func (m *manager) refreshNode(srv *tsnet.Server, gen int) {
 		m.clearSignedInMarker()
 		m.signedInPersisted = false
 	}
-	snap, changed := m.updateLocked(func(s *status) {
+	_, changed := m.updateLocked(func(s *status) {
 		s.State = state
 		s.Running = true
 		s.Connected = connected
@@ -552,10 +552,10 @@ func (m *manager) refreshNode(srv *tsnet.Server, gen int) {
 	if connected {
 		m.ensureListenerLocked()
 	}
-	snap, changed = m.syncListenerStatusLocked()
+	listenerSnap, listenerChanged := m.syncListenerStatusLocked()
 	m.mu.Unlock()
-	if changed {
-		m.emit.eventStatus(snap)
+	if changed || listenerChanged {
+		m.emit.eventStatus(listenerSnap)
 	}
 }
 
