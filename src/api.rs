@@ -9,7 +9,7 @@
 //! phone is removed.
 
 use crate::core::{Core, UnpairError};
-use crate::library::read_cover;
+use crate::library::{read_cover, CoverData};
 use crate::model::{
     ErrorResponse, OkResponse, PairRequest, PairResponse, SongListResponse, StatusResponse,
     SERVER_NAME, SERVER_VERSION,
@@ -639,6 +639,27 @@ async fn stream_song(
     Response::from_parts(parts, Body::new(guarded))
 }
 
+/// Shrinks a large cover. Anything that cannot be decoded, or would not get
+/// smaller, is returned unchanged.
+fn thumbnail(cover: CoverData, size: u32) -> CoverData {
+    let Ok(picture) = image::load_from_memory(&cover.data) else {
+        return cover;
+    };
+    if picture.width() <= size && picture.height() <= size {
+        return cover;
+    }
+    let small = picture.thumbnail(size, size).into_rgb8();
+    let mut data = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 82);
+    if small.write_with_encoder(encoder).is_err() || data.len() >= cover.data.len() {
+        return cover;
+    }
+    CoverData {
+        mime: "image/jpeg".to_owned(),
+        data,
+    }
+}
+
 async fn cover_song(
     State(core): State<Arc<Core>>,
     AxumPath(id): AxumPath<String>,
@@ -660,8 +681,18 @@ async fn cover_song(
         .into_response();
     };
 
+    // `?size=N` returns a JPEG thumbnail no larger than N x N pixels.
+    let size = query.get("size").and_then(|value| value.parse::<u32>().ok());
     let path = entry.path.clone();
-    let cover = match tokio::task::spawn_blocking(move || read_cover(&path)).await {
+    let cover = match tokio::task::spawn_blocking(move || {
+        let cover = read_cover(&path)?;
+        Some(match size {
+            Some(size) => thumbnail(cover, size.clamp(64, 1024)),
+            None => cover,
+        })
+    })
+    .await
+    {
         Ok(cover) => cover,
         Err(_) => {
             return ApiError::internal("Reading the embedded cover failed unexpectedly.")
@@ -694,5 +725,45 @@ async fn cover_song(
     );
     add_media_cors(response_headers);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cover() -> CoverData {
+        let mut picture = image::RgbImage::new(400, 300);
+        for (x, y, pixel) in picture.enumerate_pixels_mut() {
+            *pixel = image::Rgb([
+                ((x * 7) % 256) as u8,
+                ((y * 5) % 256) as u8,
+                ((x * y) % 256) as u8,
+            ]);
+        }
+        let mut data = Vec::new();
+        image::DynamicImage::ImageRgb8(picture)
+            .write_to(&mut std::io::Cursor::new(&mut data), image::ImageFormat::Png)
+            .unwrap();
+        CoverData {
+            mime: "image/png".to_owned(),
+            data,
+        }
+    }
+
+    #[test]
+    fn cover_thumbnail_shrinks_large_images_and_keeps_unusable_input() {
+        let cover = test_cover();
+        let small = thumbnail(cover.clone(), 128);
+        assert_eq!(small.mime, "image/jpeg");
+        assert!(small.data.len() < cover.data.len());
+        let decoded = image::load_from_memory(&small.data).unwrap();
+        assert!(decoded.width() <= 128 && decoded.height() <= 128);
+
+        let broken = CoverData {
+            mime: "image/png".to_owned(),
+            data: b"not an image".to_vec(),
+        };
+        assert_eq!(thumbnail(broken.clone(), 128), broken);
+    }
 }
 

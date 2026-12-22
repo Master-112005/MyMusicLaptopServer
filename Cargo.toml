@@ -21,6 +21,7 @@ hex = "0.4"
 http = "1"
 http-body = "1"
 local-ip-address = "0.6.15"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 lofty = "0.26.0"
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 rand = "0.9"

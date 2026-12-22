@@ -78,7 +78,7 @@ Run the automated tests:
 cargo test
 ```
 
-The suite has 62 tests (24 unit tests, 18 API tests, 4 backend/lifecycle tests,
+The suite has 63 tests (25 unit tests, 18 API tests, 4 backend/lifecycle tests,
 13 library tests, 3 built-in Tailscale backend tests) and covers, among other
 things: pairing and key hashing, the one-client limit (including simultaneous
 pairing attempts), the 5-attempt lockout and code rotation, unauthenticated
@@ -345,7 +345,7 @@ exactly like a header key.
 | `GET /api/v1/songs?offset=0&limit=100` | key | `200 {"total":4,"library_version":1,"songs":[ … ]}` |
 | `GET /api/v1/search?q=…&offset=0&limit=100` | key | Same shape as `/songs`. Without `q` (or with an empty `q`) it lists the library in normal order. |
 | `GET /api/v1/songs/{id}/stream` | key or `?key=` | The audio file. Supports `HEAD`, `Range`, conditional requests, and CORS for direct media playback. |
-| `GET /api/v1/songs/{id}/cover` | key or `?key=` | Embedded cover art (`200`, `Content-Type: image/jpeg` or `image/png`), or `404 cover_not_found`. Supports CORS. |
+| `GET /api/v1/songs/{id}/cover?size=N` | key or `?key=` | Embedded cover art (`200`, `Content-Type: image/jpeg` or `image/png`), or `404 cover_not_found`. Optional `size=N` (clamped to 64–1024) returns a smaller JPEG for large covers; small or undecodable covers are sent unchanged. Supports CORS. |
 
 **Pairing rules.** `code` is trimmed; `device_name` is trimmed, control
 characters are stripped, and it must be 1–80 characters. The first phone with

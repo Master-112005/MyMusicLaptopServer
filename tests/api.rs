@@ -1869,6 +1869,23 @@ async fn covers_are_served_with_correct_type_or_404() {
     );
     assert_eq!(response.bytes().await.unwrap().as_ref(), expected_png.as_slice());
 
+    // `?size=` never upscales an already-small cover, and a malformed size is
+    // ignored instead of failing the request.
+    for query in ["?size=512", "?size=not-a-number"] {
+        let response = server
+            .client
+            .get(server.url(&format!(
+                "/api/v1/songs/{}/cover{query}",
+                midnight.id
+            )))
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), expected_png.as_slice());
+    }
+
     // The M4A cover type and bytes match what the library reads from the tags.
     let expected_cafe = read_cover(
         &server
