@@ -1,4 +1,4 @@
-//! Persistent settings stored in `%APPDATA%\HomeTunes\settings.json`.
+//! Persistent settings stored in `%APPDATA%\MyMusicServer\settings.json`.
 //!
 //! Only the SHA-256 hash of a paired client's key is written to disk. The raw
 //! key is returned to the client once and is never stored or logged.
@@ -26,7 +26,7 @@ pub struct PairingSettings {
     pub key_hash: Option<String>,
 }
 
-/// Everything HomeTunes persists between launches.
+/// Everything MyMusicServer persists between launches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default)]
@@ -64,29 +64,49 @@ impl AppSettings {
     }
 }
 
-/// `%APPDATA%\HomeTunes` on Windows. A harmless fallback is provided for
-/// development and tests on other platforms.
-pub fn data_dir() -> PathBuf {
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        if !appdata.is_empty() {
-            return PathBuf::from(appdata).join("HomeTunes");
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        return PathBuf::from(home).join(".config").join("HomeTunes");
-    }
-    std::env::temp_dir().join("HomeTunes")
+/// User-visible application folder name (under `%APPDATA%` and `%LOCALAPPDATA%`).
+const APP_DIR_NAME: &str = "MyMusicServer";
+/// Folder used by releases before the rename to MyMusicServer.
+const LEGACY_APP_DIR_NAME: &str = "HomeTunes";
+
+fn app_data_dir_in(base: Option<std::ffi::OsString>, sub: &str) -> Option<PathBuf> {
+    base.filter(|value| !value.is_empty())
+        .map(|value| PathBuf::from(value).join(sub))
 }
 
-/// `%LOCALAPPDATA%\HomeTunes` on Windows, for things that should not roam with
-/// a user profile (the built-in Tailscale node identity and its helper).
-pub fn local_data_dir() -> PathBuf {
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        if !local.is_empty() {
-            return PathBuf::from(local).join("HomeTunes");
-        }
+/// `%APPDATA%\MyMusicServer` on Windows. A harmless fallback is provided for
+/// development and tests on other platforms.
+pub fn data_dir() -> PathBuf {
+    if let Some(dir) = app_data_dir_in(std::env::var_os("APPDATA"), APP_DIR_NAME) {
+        return dir;
     }
-    data_dir()
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        return PathBuf::from(home).join(".config").join(APP_DIR_NAME);
+    }
+    std::env::temp_dir().join(APP_DIR_NAME)
+}
+
+/// `%LOCALAPPDATA%\MyMusicServer` on Windows, for things that should not roam
+/// with a user profile (the built-in Tailscale node identity and its helper).
+pub fn local_data_dir() -> PathBuf {
+    app_data_dir_in(std::env::var_os("LOCALAPPDATA"), APP_DIR_NAME).unwrap_or_else(data_dir)
+}
+
+fn legacy_data_dir() -> PathBuf {
+    if let Some(dir) = app_data_dir_in(std::env::var_os("APPDATA"), LEGACY_APP_DIR_NAME) {
+        return dir;
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        return PathBuf::from(home)
+            .join(".config")
+            .join(LEGACY_APP_DIR_NAME);
+    }
+    std::env::temp_dir().join(LEGACY_APP_DIR_NAME)
+}
+
+fn legacy_local_data_dir() -> PathBuf {
+    app_data_dir_in(std::env::var_os("LOCALAPPDATA"), LEGACY_APP_DIR_NAME)
+        .unwrap_or_else(legacy_data_dir)
 }
 
 /// Full path of the settings file in the given data directory.
@@ -94,9 +114,44 @@ pub fn settings_path_in(data_dir: &Path) -> PathBuf {
     data_dir.join(SETTINGS_FILE_NAME)
 }
 
-/// Default settings file path (`%APPDATA%\HomeTunes\settings.json`).
+/// Default settings file path (`%APPDATA%\MyMusicServer\settings.json`).
 pub fn default_settings_path() -> PathBuf {
     settings_path_in(&data_dir())
+}
+
+/// Carry settings, pairing, built-in Tailscale state and the unpacked helper
+/// over from the old `HomeTunes` folders the first time MyMusicServer starts.
+/// Existing MyMusicServer folders are never touched.
+pub fn migrate_legacy_data() {
+    migrate_dir(&legacy_data_dir(), &data_dir());
+    migrate_dir(&legacy_local_data_dir(), &local_data_dir());
+}
+
+fn migrate_dir(legacy: &Path, current: &Path) {
+    if current.exists() || !legacy.exists() {
+        return;
+    }
+    if fs::rename(legacy, current).is_ok() {
+        return;
+    }
+    // Rename can fail across volumes or when a file is briefly locked; copy
+    // recursively in that case and leave the old folder alone.
+    let _ = copy_dir_all(legacy, current);
+}
+
+fn copy_dir_all(source: &Path, target: &Path) -> io::Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let destination = target.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_all(&entry.path(), &destination)?;
+        } else {
+            fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
 }
 
 /// Load settings. A missing file means "first launch" and yields defaults.
@@ -142,6 +197,32 @@ pub fn save_settings(path: &Path, settings: &AppSettings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_folder_is_migrated_only_when_needed() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("HomeTunes");
+        let current = root.path().join("MyMusicServer");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("settings.json"), "{}").unwrap();
+
+        migrate_dir(&legacy, &current);
+        assert!(!legacy.exists());
+        assert_eq!(fs::read_to_string(current.join("settings.json")).unwrap(), "{}");
+
+        // An existing MyMusicServer folder always wins.
+        let legacy2 = root.path().join("Legacy2");
+        fs::create_dir_all(&legacy2).unwrap();
+        fs::write(legacy2.join("settings.json"), "old").unwrap();
+        fs::write(current.join("settings.json"), "new").unwrap();
+        migrate_dir(&legacy2, &current);
+        assert_eq!(fs::read_to_string(current.join("settings.json")).unwrap(), "new");
+        assert!(legacy2.exists());
+
+        // Missing legacy folder is a no-op.
+        migrate_dir(&root.path().join("Missing"), &root.path().join("Fresh"));
+        assert!(!root.path().join("Fresh").exists());
+    }
 
     #[test]
     fn missing_damaged_and_bom_prefixed_files_are_handled() {

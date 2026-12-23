@@ -114,6 +114,7 @@ enum Command {
     Stop,
     Rescan,
     RemovePhone,
+    ClearError,
     SetBuiltinTailscale(bool),
     TailscaleSignIn,
     TailscaleSignOut,
@@ -342,6 +343,12 @@ impl Backend {
 
     pub fn remove_phone(&self) {
         self.send(Command::RemovePhone);
+    }
+
+    /// Dismiss the error banner without disturbing a running server. When the
+    /// server is stopped in an error state, this returns it to `Stopped`.
+    pub fn clear_error(&self) {
+        self.send(Command::ClearError);
     }
 
     /// Turn the built-in Tailscale node on or off (persisted in settings).
@@ -756,6 +763,7 @@ impl Actor {
                 Ok(()) => self.refresh_repaint(),
                 Err(message) => self.edit_view(|view| view.error = Some(message)),
             },
+            Command::ClearError => self.clear_error(),
             Command::SetBuiltinTailscale(enabled) => {
                 self.command_set_builtin_tailscale(enabled).await
             }
@@ -763,6 +771,21 @@ impl Actor {
             Command::TailscaleSignOut => self.command_tailscale_sign_out().await,
             Command::Shutdown => self.cancel_work(),
         }
+    }
+
+    fn clear_error(&mut self) {
+        if self.running {
+            self.edit_view(|view| view.error = None);
+            return;
+        }
+        self.edit_view(|view| {
+            if view.phase == Phase::Error {
+                view.phase = Phase::Stopped;
+            }
+            view.scanning = false;
+            view.error = None;
+            view.bound_addrs.clear();
+        });
     }
 
     async fn command_set_builtin_tailscale(&mut self, enabled: bool) {

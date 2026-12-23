@@ -4,13 +4,13 @@
 mod common;
 
 use common::{build_sample_library, copy_fixture, fixtures_dir};
-use hometunes_server::api;
-use hometunes_server::core::Core;
-use hometunes_server::library::{read_cover, scan_folder, stable_id, UNKNOWN_ALBUM, UNKNOWN_ARTIST};
-use hometunes_server::model::{
+use mymusicserver::api;
+use mymusicserver::core::Core;
+use mymusicserver::library::{read_cover, scan_folder, stable_id, UNKNOWN_ALBUM, UNKNOWN_ARTIST};
+use mymusicserver::model::{
     OkResponse, PairResponse, Song, SongListResponse, StatusResponse, SERVER_NAME, SERVER_VERSION,
 };
-use hometunes_server::settings::{settings_path_in, AppSettings};
+use mymusicserver::settings::{settings_path_in, AppSettings};
 use http::Request;
 use reqwest::{header, Client, StatusCode};
 use serde_json::{json, Value};

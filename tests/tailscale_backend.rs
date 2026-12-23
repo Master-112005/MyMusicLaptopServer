@@ -6,11 +6,11 @@
 mod common;
 
 use common::{copy_fixture, fixtures_dir};
-use hometunes_server::backend::{Backend, Phase};
-use hometunes_server::core::Core;
-use hometunes_server::net::{AccessMode, NetworkInfo};
-use hometunes_server::settings::settings_path_in;
-use hometunes_server::tailscale::{Notifier, TailscaleControl, TailscaleStatus};
+use mymusicserver::backend::{Backend, Phase};
+use mymusicserver::core::Core;
+use mymusicserver::net::{AccessMode, NetworkInfo};
+use mymusicserver::settings::settings_path_in;
+use mymusicserver::tailscale::{Notifier, TailscaleControl, TailscaleStatus};
 use reqwest::{Client, StatusCode};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};

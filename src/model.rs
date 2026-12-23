@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Name reported by `GET /api/v1/status` and in the window title.
-pub const SERVER_NAME: &str = "HomeTunes";
+pub const SERVER_NAME: &str = "MyMusicServer";
 /// Version reported by `GET /api/v1/status`.
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Base path of the JSON API.

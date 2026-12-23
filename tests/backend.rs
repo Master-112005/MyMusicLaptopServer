@@ -5,11 +5,11 @@
 mod common;
 
 use common::{fixtures_dir, copy_fixture};
-use hometunes_server::backend::{Backend, Phase, ServerStatus};
-use hometunes_server::core::Core;
-use hometunes_server::model::StatusResponse;
-use hometunes_server::net::{pairing_uri, AccessMode, NetworkInfo};
-use hometunes_server::settings::settings_path_in;
+use mymusicserver::backend::{Backend, Phase, ServerStatus};
+use mymusicserver::core::Core;
+use mymusicserver::model::StatusResponse;
+use mymusicserver::net::{pairing_uri, AccessMode, NetworkInfo};
+use mymusicserver::settings::settings_path_in;
 use reqwest::{header, Client, StatusCode};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};

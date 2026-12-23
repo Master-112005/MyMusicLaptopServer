@@ -1,15 +1,23 @@
-# HomeTunes
+# MyMusicServer
 
-HomeTunes is a small music server for Windows with a desktop window. You pick a
+MyMusicServer is a small music server for Windows with a desktop window. You pick a
 folder of music on your laptop, it scans the songs, shows a 6-digit pairing code
 and a QR code, and then streams your library to **one** paired phone over your
 home Wi-Fi or, through Tailscale, from anywhere.
 
-- Single windowed `HomeTunes.exe`, no console window, no installer, no services.
+- Single windowed `MyMusicServer.exe`, no console window, no installer, no services.
+  Its HTML/CSS/JS interface is rendered in a single WebView2 window (wry + tao)
+  while the Rust backend owns the phone-facing HTTP server. No extra runtime
+  download is needed on Windows 11 / current Windows 10, which include WebView2.
   Built-in Tailscale is included: it needs no Tailscale app, Windows service,
   admin rights or VPN adapter on the laptop.
 - This repository contains the **server only**. The phone app is a separate
   client that speaks the HTTP API described below.
+- **Renamed from HomeTunes in 0.2.0.** Existing settings, pairing and built-in
+  Tailscale state in `%APPDATA%\HomeTunes` and `%LOCALAPPDATA%\HomeTunes` are
+  migrated automatically to `%APPDATA%\MyMusicServer` and
+  `%LOCALAPPDATA%\MyMusicServer` on first launch. The phone app contract is
+  unchanged: `hometunes://pair?...` links and the `/api/v1` API still work.
 - The server listens only on private LAN and Tailscale addresses, accepts only
   private LAN / Tailscale / localhost clients, and never touches your music
   files (they are only ever read).
@@ -21,14 +29,15 @@ home Wi-Fi or, through Tailscale, from anywhere.
 | What | Why |
 | --- | --- |
 | Windows 10 or 11 (x64) | The app is a Windows desktop binary. |
+| Microsoft Edge WebView2 Runtime | Renders the HTML/CSS/JS window. Already included with Windows 11 and current Windows 10. |
 | Rust (stable) via [rustup](https://rustup.rs) | To build. Built and tested with Rust 1.100.1 (`x86_64-pc-windows-msvc`). |
 | Visual Studio **Build Tools for Visual Studio** with the **Desktop development with C++** workload | The MSVC linker, Windows SDK and C++ headers that Rust needs on Windows. |
 | Tailscale account (optional) | Needed only for **Anywhere (Tailscale)** / built-in Tailscale. The Tailscale app is optional: built-in Tailscale is bundled. |
 | Go 1.27.5 (only to rebuild the bundled Tailscale helper) | The prebuilt helper in `sidecar\bin\hometunes-tailscale.exe` is checked in; ordinary `cargo build` does not need Go. |
 
 Nothing else is needed at runtime: the `.exe` is self-contained and statically
-links the C runtime. The built-in Tailscale helper is embedded in `HomeTunes.exe`
-and unpacked into `%LOCALAPPDATA%\HomeTunes\bin\` on first use. `ffmpeg` is
+links the C runtime. The built-in Tailscale helper is embedded in `MyMusicServer.exe`
+and unpacked into `%LOCALAPPDATA%\MyMusicServer\bin\` on first use. `ffmpeg` is
 **not** required (it was only used once to create the test fixtures in
 `tests\fixtures`).
 
@@ -66,7 +75,7 @@ cargo build --release
 The result is one file:
 
 ```
-target\release\HomeTunes.exe
+target\release\MyMusicServer.exe
 ```
 
 Release builds use the Windows GUI subsystem, so double-clicking the `.exe`
@@ -78,7 +87,7 @@ Run the automated tests:
 cargo test
 ```
 
-The suite has 63 tests (25 unit tests, 18 API tests, 4 backend/lifecycle tests,
+The suite has 64 tests (26 unit tests, 18 API tests, 4 backend/lifecycle tests,
 13 library tests, 3 built-in Tailscale backend tests) and covers, among other
 things: pairing and key hashing, the one-client limit (including simultaneous
 pairing attempts), the 5-attempt lockout and code rotation, unauthenticated
@@ -99,16 +108,21 @@ powershell -ExecutionPolicy Bypass -File sidecar\build.ps1
 
 The script runs `go vet`, builds `sidecar\bin\hometunes-tailscale.exe` with
 `-trimpath -ldflags="-s -w"` and prints its SHA-256. That file is embedded into
-`HomeTunes.exe` by `src\tailscale.rs`; third-party licenses are listed in
+`MyMusicServer.exe` by `src\tailscale.rs`; third-party licenses are listed in
 `sidecar\THIRD_PARTY_NOTICES.md`.
 
 ---
 
-## 3. Using the window
+## 3. Using the app
 
-1. **Start `HomeTunes.exe`.**
-2. **Music folder.** Press **Choose Folder…** and pick the top folder of your
-   music. `.mp3` and `.m4a` files in every subfolder are included.
+The window has a sidebar with **Overview**, **Pairing**, **Library**, **Tailscale**
+and **Settings**, a live status pill in the top bar, and Start/Stop plus Refresh
+network buttons always within reach.
+
+1. **Start `MyMusicServer.exe`.**
+2. **Music folder.** Press **Choose folder** (on Overview or Library) and pick
+   the top folder of your music. `.mp3` and `.m4a` files in every subfolder are
+   included.
 3. **Connection.**
    - **Port** – default `8080`. It can only be changed while the server is
      stopped.
@@ -124,8 +138,8 @@ The script runs `go vet`, builds `sidecar\bin\hometunes-tailscale.exe` with
      stops listening and cancels active streams.
    - **Refresh network** re-detects Wi-Fi and Tailscale addresses. It is
      available while the server is stopped.
-4. **Built-in Tailscale.** The **BUILT-IN TAILSCALE** card turns an embedded
-   Tailscale node on or off without installing Tailscale on Windows.
+4. **Built-in Tailscale.** The **Tailscale** page turns an embedded Tailscale
+   node on or off without installing Tailscale on Windows.
    - **Turn on** starts the node and opens Tailscale's sign-in page in your
      default browser. Sign in with the same Tailscale account as your phone.
      Approve the computer in Tailscale if prompted.
@@ -144,19 +158,20 @@ The script runs `go vet`, builds `sidecar\bin\hometunes-tailscale.exe` with
 5. **Status pill** (top right) is always one of:
    `Stopped`, `Scanning`, `Waiting for phone`, `Paired`, `Streaming`, `Error`.
    Problems (port already in use, folder missing, no network address, cannot
-   write settings) appear in a red **NEEDS ATTENTION** banner above the cards.
+   write settings) appear in a red **NEEDS ATTENTION** banner at the top of the
+   window and can be dismissed.
    Scanning, rescanning and streaming all happen off the UI thread, so the
    window stays responsive.
 6. **Phone pairing.**
    - While waiting for a phone you see the 6-digit pairing code, the QR code
      and the URI it encodes:
      `hometunes://pair?host=<ip>&port=<port>&code=<code>`.
-   - Enter the code (or scan the QR code) in the HomeTunes phone app. The first
+   - Enter the code (or scan the QR code) in the MyMusicServer phone app. The first
      phone that sends the right code pairs and receives a random 256-bit key.
      Every other phone is refused with `409 already_paired`, including
      simultaneous attempts.
-   - After pairing, the card shows the phone's name and a **Remove Phone**
-     button. Removing the phone invalidates its key immediately, cuts any
+   - After pairing, the page shows the phone's name and a **Remove phone**
+     button (with a confirmation dialog). Removing the phone invalidates its key immediately, cuts any
      stream that is still downloading, saves the change and creates a fresh
      pairing code.
    - After 5 wrong codes, pairing is paused for 60 seconds, the code is rotated,
@@ -174,7 +189,7 @@ The script runs `go vet`, builds `sidecar\bin\hometunes-tailscale.exe` with
 Settings live in:
 
 ```
-%APPDATA%\HomeTunes\settings.json
+%APPDATA%\MyMusicServer\settings.json
 ```
 
 They are written atomically (temp file + rename) and restored on the next
@@ -185,12 +200,18 @@ neither codes nor keys are ever logged. The connection mode is not saved; it
 is chosen again from the addresses found at launch.
 
 Built-in Tailscale keeps its node identity (machine key, node preferences and
-a small signed-in marker) separately in `%APPDATA%\HomeTunes\tailscale`, and
-unpacks the bundled helper to `%LOCALAPPDATA%\HomeTunes\bin\` under a
+a small signed-in marker) separately in `%APPDATA%\MyMusicServer\tailscale`, and
+unpacks the bundled helper to `%LOCALAPPDATA%\MyMusicServer\bin\` under a
 content-hashed name (`hometunes-tailscale-<hash>.exe`). **Sign out** clears that state
 folder. Deleting it manually has the same effect as signing out.
 
-A damaged or unreadable settings file never prevents startup – HomeTunes falls
+On first launch after upgrading from HomeTunes, an existing
+`%APPDATA%\HomeTunes` folder is moved to `%APPDATA%\MyMusicServer` (and
+`%LOCALAPPDATA%\HomeTunes` to `%LOCALAPPDATA%\MyMusicServer`) so your saved
+folder, paired phone and Tailscale identity carry over automatically. A folder
+that already exists under `MyMusicServer` is never overwritten.
+
+A damaged or unreadable settings file never prevents startup – MyMusicServer falls
 back to defaults (no folder, port 8080, unpaired). Delete the file to reset
 everything, including the paired phone.
 
@@ -217,9 +238,9 @@ everything, including the paired phone.
 ## 4. Windows Firewall
 
 The first time you press **Start server**, Windows may show a *Windows Security
-Alert* for `HomeTunes.exe`. Tick **Private networks** and click **Allow
+Alert* for `MyMusicServer.exe`. Tick **Private networks** and click **Allow
 access**. If you use Tailscale and the Tailscale adapter is classified as a
-Public network on your PC, tick **Public networks** as well – HomeTunes still
+Public network on your PC, tick **Public networks** as well – MyMusicServer still
 only listens on the private LAN and Tailscale addresses and rejects any peer
 outside private LAN / Tailscale / localhost, so this does not expose it to the
 internet.
@@ -228,24 +249,24 @@ If no prompt appeared (or you dismissed it), add a rule from an **administrator*
 Command Prompt, using the full path to your built `.exe`:
 
 ```bat
-netsh advfirewall firewall add rule name="HomeTunes" dir=in action=allow program="C:\Users\<you>\Documents\server\target\release\HomeTunes.exe" enable=yes profile=private
+netsh advfirewall firewall add rule name="MyMusicServer" dir=in action=allow program="C:\Users\<you>\Documents\server\target\release\MyMusicServer.exe" enable=yes profile=private
 ```
 
 Built-in Tailscale connects out to the tailnet from the bundled helper, so it
-does not need an inbound firewall rule for Tailscale traffic (the `HomeTunes`
+does not need an inbound firewall rule for Tailscale traffic (the `MyMusicServer`
 rule above still covers Home Wi-Fi). If you use the separately installed
 Tailscale app, its adapter can be on the Public profile; either allow the app
 for that profile too:
 
 ```bat
-netsh advfirewall firewall add rule name="HomeTunes (Tailscale)" dir=in action=allow program="C:\Users\<you>\Documents\server\target\release\HomeTunes.exe" enable=yes profile=public
+netsh advfirewall firewall add rule name="MyMusicServer (Tailscale)" dir=in action=allow program="C:\Users\<you>\Documents\server\target\release\MyMusicServer.exe" enable=yes profile=public
 ```
 
 Remove the rules later with:
 
 ```bat
-netsh advfirewall firewall delete rule name="HomeTunes"
-netsh advfirewall firewall delete rule name="HomeTunes (Tailscale)"
+netsh advfirewall firewall delete rule name="MyMusicServer"
+netsh advfirewall firewall delete rule name="MyMusicServer (Tailscale)"
 ```
 
 Because the rule is tied to the program, changing the port does not require a
@@ -257,7 +278,7 @@ the new path.
 ## 5. Keeping the laptop awake
 
 If the laptop sleeps, the phone loses its connection. While you are using
-HomeTunes as a server:
+MyMusicServer as a server:
 
 - **Settings → System → Power & battery → Screen and sleep**: set *When
   plugged in, put my device to sleep after* to **Never**. Or, from an
@@ -339,7 +360,7 @@ exactly like a header key.
 
 | Method and path | Auth | Result |
 | --- | --- | --- |
-| `GET /api/v1/status` | none | `200 {"name":"HomeTunes","version":"0.1.0","paired":false}` |
+| `GET /api/v1/status` | none | `200 {"name":"MyMusicServer","version":"0.2.0","paired":false}` |
 | `POST /api/v1/pair` | none | Body `{"code":"123456","device_name":"Pixel 9"}`. `200 {"key":"<64 hex>"}` on success. Errors: `401 invalid_code`, `409 already_paired`, `429 too_many_attempts`, `400 bad_request`, `500 storage_error`. |
 | `DELETE /api/v1/pair` | key | Client self-unpair. `200 {"ok":true}`. The key is invalidated at once and a new pairing code is generated. |
 | `GET /api/v1/songs?offset=0&limit=100` | key | `200 {"total":4,"library_version":1,"songs":[ … ]}` |
@@ -458,7 +479,7 @@ curl.exe -s http://10.82.3.21:8080/api/v1/status
 ```
 
 ```json
-{"name":"HomeTunes","version":"0.1.0","paired":false}
+{"name":"MyMusicServer","version":"0.2.0","paired":false}
 ```
 
 #### 2. Pair (no key)
@@ -642,9 +663,9 @@ Both return `404` with `{"error":"not_found","message":"…"}`.
   sources. (Loopback is allowed so local tools on the laptop can call the API
   through the laptop's own LAN or Tailscale address and so the built-in
   Tailscale helper can forward tailnet connections to the loopback upstream.)
-- **No public exposure.** HomeTunes never binds to a public address, never
+- **No public exposure.** MyMusicServer never binds to a public address, never
   uses UPnP or NAT-PMP, and there is nothing to configure on your router. **Do
-  not forward ports** or put the machine in a DMZ for HomeTunes.
+  not forward ports** or put the machine in a DMZ for MyMusicServer.
 - **No path access.** Songs and covers can only be requested by the stable ID
   of a file that was found inside the chosen music folder during a scan. No
   endpoint accepts a path, and directory traversal, symlinks and junctions
@@ -667,27 +688,28 @@ With [Tailscale](https://tailscale.com) on the laptop and the phone, they join
 the same private encrypted network (a *tailnet*) and can reach each other from
 anywhere – no router port forwarding, no public IP, no certificates to manage.
 The Windows server has **Built-in Tailscale** (a userspace node bundled inside
-`HomeTunes.exe`, the same approach as the phone app) and also still works with
+`MyMusicServer.exe`, the same approach as the phone app) and also still works with
 the separately installed Tailscale for Windows app.
 
 ### On the laptop — built-in Tailscale (recommended, nothing to install)
 
-1. Open HomeTunes and find the **BUILT-IN TAILSCALE** card.
-2. Press **Turn on**. The bundled helper starts and Tailscale's sign-in page
-   opens in your default browser (if it did not open, press **Sign in** or copy
-   the `https://login.tailscale.com/a/…` link shown in the card).
+1. Open MyMusicServer and go to the **Tailscale** page.
+2. Turn the switch on (or press **Turn on**). The bundled helper starts and
+   Tailscale's sign-in page opens in your default browser (if it did not open,
+   press **Sign in** or copy the `https://login.tailscale.com/a/…` link shown in
+   the sign-in box).
 3. Sign in with the same account you use on the phone and approve the computer
    if Tailscale asks. Keep the window open while you finish.
-4. The card changes to **Connected · 100.x.y.z**. The node is named
+4. The status changes to **Connected · 100.x.y.z**. The node is named
    `mymusic-windows` in the Tailscale admin console. The `100.x.y.z` address
    becomes the **Anywhere (Tailscale)** address automatically, and the **Server
    address** and QR code use `http://100.x.y.z:<port>`.
 5. Start the server (or leave it running — turning built-in Tailscale on or off
    takes effect live). The window shows both addresses when both exist, for
    example `Listening on 10.82.3.21:8080 and 100.114.69.62:8080`.
-6. The node stays signed in across restarts of HomeTunes until you press
-   **Sign out** in the card. Signing out removes the node identity from
-   `%APPDATA%\HomeTunes\tailscale` and turns the built-in switch off.
+6. The node stays signed in across restarts of MyMusicServer until you press
+   **Sign out** on the Tailscale page. Signing out removes the node identity from
+   `%APPDATA%\MyMusicServer\tailscale` and turns the built-in switch off.
 
 Built-in Tailscale needs no admin rights, no Windows service, no VPN adapter
 and no inbound firewall rule (the helper makes outbound connections to the
@@ -709,23 +731,23 @@ built-in Tailscale off falls back to it automatically.
    A Tailscale IPv4 address looks like `100.64.0.0` – `100.127.255.255`
    (for example `100.114.69.62`). `tailscale status` shows the laptop and,
    later, the phone in the same tailnet.
-3. Back in HomeTunes, if the server was already running press **Stop server**,
+3. Back in MyMusicServer, if the server was already running press **Stop server**,
    then **Refresh network**. As soon as a `100.64–100.127` address is found,
    **Anywhere (Tailscale)** becomes available and is selected by default, the
    amber "Tailscale not detected" note disappears, and the **Server address**
    and QR code switch to `http://100.x.y.z:<port>`.
 4. Press **Start server**. The window shows both addresses, for example
    `Listening on 10.82.3.21:8080 and 100.114.69.62:8080`.
-5. Make sure the Windows Firewall allows HomeTunes on the profile of the
+5. Make sure the Windows Firewall allows MyMusicServer on the profile of the
    Tailscale adapter (see [Windows Firewall](#4-windows-firewall)).
 
 ### On the phone
 
 1. Turn on Tailscale on the phone — either the **Tailscale** app from the Play
-   Store / App Store, or the HomeTunes phone app's own built-in Tailscale in
+   Store / App Store, or the MyMusicServer phone app's own built-in Tailscale in
    its Settings — and sign in with the **same account** as the laptop.
 2. Confirm the phone says *Connected* (the Tailscale app shows a VPN key icon).
-3. In the HomeTunes phone app, connect using the address or pairing QR code
+3. In the MyMusicServer phone app, connect using the address or pairing QR code
    shown in **Anywhere (Tailscale)** mode:
    - Pairing QR / URI host: `100.x.y.z` (the laptop's Tailscale address)
    - URL: `http://100.x.y.z:<port>/api/v1/...`
@@ -742,11 +764,11 @@ built-in Tailscale off falls back to it automatically.
 - Check that both devices are signed in to the same tailnet (visible in the
   [Tailscale admin console](https://login.tailscale.com/admin/machines)). With
   built-in Tailscale the computer appears as `mymusic-windows`.
-- In HomeTunes, check the **BUILT-IN TAILSCALE** card: it should say
+- In MyMusicServer, check the **Tailscale** page: it should say
   **Connected · 100.x.y.z**. **Sign in required** means the browser sign-in was
   not finished; **Waiting for approval in Tailscale** means an admin or device
   approval is still pending. Press **Sign in** to open a fresh login link.
-- Check that HomeTunes is running on the laptop and the laptop is awake; with
+- Check that MyMusicServer is running on the laptop and the laptop is awake; with
   the Tailscale for Windows app also check the firewall rule covers the
   Tailscale adapter's network profile.
 - Device-to-device blocking ("AP isolation", "client isolation") on guest or
@@ -757,13 +779,13 @@ built-in Tailscale off falls back to it automatically.
 
 ## 9. Security notes
 
-- **Plain HTTP.** HomeTunes serves plain, unencrypted HTTP. Use it only on a
+- **Plain HTTP.** MyMusicServer serves plain, unencrypted HTTP. Use it only on a
   **home Wi-Fi network you trust**, or over **Tailscale**, whose tailnet
   traffic is encrypted end to end (WireGuard) between your devices – that is
   why no HTTPS certificate is needed in Anywhere mode. Do not use Home Wi-Fi
   mode on open or untrusted Wi-Fi.
 - **One phone only.** Pairing is limited to a single phone; every other phone
-  is refused until you press **Remove Phone**, which immediately revokes the
+  is refused until you press **Remove phone**, which immediately revokes the
   key and aborts in-flight streams.
 - **Pairing code.** The 6-digit code is shown only in the window. Five wrong
   attempts trigger a 60-second lockout and a new code, so the code cannot be
@@ -774,7 +796,7 @@ built-in Tailscale off falls back to it automatically.
 - **Built-in Tailscale.** The bundled helper is a userspace Tailscale node: it
   is started with an empty auth key and no inherited `TS_AUTHKEY`/`TS_AUTH_KEY`,
   so it always uses Tailscale's browser login. Its node state lives in
-  `%APPDATA%\HomeTunes\tailscale` and is removed by **Sign out**. Its only
+  `%APPDATA%\MyMusicServer\tailscale` and is removed by **Sign out**. Its only
   listener is on the tailnet port you chose, forwarding bytes to a random
   `127.0.0.1` loopback port that runs the same authenticated HTTP router; the
   browser is only opened for `https://login.tailscale.com/a/…` URLs reported by
@@ -792,7 +814,9 @@ built-in Tailscale off falls back to it automatically.
 
 | Path | Contents |
 | --- | --- |
-| `src/main.rs` | The egui/eframe desktop window (release builds are `windows_subsystem = "windows"`). |
+| `src/main.rs` | The wry/tao WebView2 desktop window (release builds are `windows_subsystem = "windows"`), with a runtime-drawn window icon. |
+| `src/desktop.rs` | Loopback-only (`127.0.0.1`) control API with a per-launch token, plus the embedded UI assets and pairing QR SVG endpoint. |
+| `ui/` | The interface: `index.html`, `styles.css`, `app.js`, `favicon.svg` (compiled into the exe via `include_str!`). |
 | `src/backend.rs` | Background actor that owns the server runtime: start/stop, scanning, rescan, listener tasks, status for the window. |
 | `src/api.rs` | axum router, auth, pairing/listing/search/cover handlers, streaming body with revocation. |
 | `src/core.rs` | Shared state: settings + pairing persistence, library, active-stream counter. |
@@ -800,7 +824,7 @@ built-in Tailscale off falls back to it automatically.
 | `src/pairing.rs` | Pairing state machine: codes, 5-attempt lockout, key generation and hashing, epoch for revocation. |
 | `src/net.rs` | LAN/Tailscale address discovery, access modes, peer allowlist, pairing URI, built-in/system address overlay. |
 | `src/tailscale.rs` | Built-in Tailscale controller: embeds and unpacks the helper, line-delimited JSON IPC, status snapshots, login URL validation/browser opening. |
-| `src/settings.rs` | `%APPDATA%\HomeTunes\settings.json` load/save (atomic, BOM-tolerant), local data paths. |
+| `src/settings.rs` | `%APPDATA%\MyMusicServer\settings.json` load/save (atomic, BOM-tolerant), local data paths, one-time migration from legacy `MyMusicServer` folders. |
 | `src/model.rs` | JSON types shared by the API and the library. |
 | `sidecar/main.go` | Go helper embedding a userspace Tailscale node with `tsnet`; tailnet listener forwards raw TCP to the random loopback upstream port. |
 | `sidecar/build.ps1` | Rebuilds `sidecar/bin/hometunes-tailscale.exe` (Go 1.27.5); `THIRD_PARTY_NOTICES.md` lists bundled licenses. |
@@ -812,13 +836,13 @@ built-in Tailscale off falls back to it automatically.
 
 | Message / symptom | What to do |
 | --- | --- |
-| *Port … is already in use* | Another program (or a second HomeTunes) uses that port. Stop the other program or choose another port while the server is stopped. |
-| *Music folder not found* | The saved folder was moved, renamed or unplugged. Press **Choose Folder…** and pick it again. |
+| *Port … is already in use* | Another program (or a second MyMusicServer) uses that port. Stop the other program or choose another port while the server is stopped. |
+| *Music folder not found* | The saved folder was moved, renamed or unplugged. Press **Choose folder** and pick it again. |
 | *No network connection found* | Not connected to Wi-Fi/Ethernet and neither built-in Tailscale nor the Tailscale app is connected. Connect, sign in to built-in Tailscale (or start Tailscale), press **Refresh network**, then **Start server**. |
 | *Tailscale not detected* / built-in Tailscale off or not signed in | Turn on **Built-in Tailscale** and sign in with the same account as the phone (or install/sign in Tailscale on the laptop), then refresh/start. Until then use Home Wi-Fi. |
 | *Sign in required* in the Built-in Tailscale card | The browser sign-in was not finished. Press **Sign in** or open the `https://login.tailscale.com/a/…` link, approve the computer if asked, and wait for **Connected · 100.x.y.z**. |
-| Built-in Tailscale says the helper could not start or exited | Check `%LOCALAPPDATA%\HomeTunes\bin\` is writable and that security software is not blocking `hometunes-tailscale-*.exe`. Press **Sign out**, then **Turn on** / **Sign in** again to restart the helper. |
-| Phone cannot reach the server at home | Same Wi-Fi network? Guest networks and AP isolation block device-to-device traffic. Allow HomeTunes through Windows Firewall on Private networks. Check the address matches the mode shown in the window. |
+| Built-in Tailscale says the helper could not start or exited | Check `%LOCALAPPDATA%\MyMusicServer\bin\` is writable and that security software is not blocking `hometunes-tailscale-*.exe`. Press **Sign out**, then **Turn on** / **Sign in** again to restart the helper. |
+| Phone cannot reach the server at home | Same Wi-Fi network? Guest networks and AP isolation block device-to-device traffic. Allow MyMusicServer through Windows Firewall on Private networks. Check the address matches the mode shown in the window. |
 | Phone cannot reach the server away from home | Tailscale connected on both devices with the same account? Mode set to Anywhere and the QR/address uses `100.x.y.z`? Laptop awake? Firewall allows the app on the Tailscale adapter's profile? |
-| Phone was replaced or key lost | Press **Remove Phone** in the window, then pair again with the new code. |
-| App does not start after a crash or odd settings | Delete `%APPDATA%\HomeTunes\settings.json` and start again. |
+| Phone was replaced or key lost | Press **Remove phone** in the window, then pair again with the new code. |
+| App does not start after a crash or odd settings | Delete `%APPDATA%\MyMusicServer\settings.json` and start again. |
