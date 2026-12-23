@@ -5,7 +5,9 @@ folder of music on your laptop, it scans the songs, shows a 6-digit pairing code
 and a QR code, and then streams your library to **one** paired phone over your
 home Wi-Fi or, through Tailscale, from anywhere.
 
-- Single windowed `MyMusicServer.exe`, no console window, no installer, no services.
+- Single windowed `MyMusicServer.exe`, no console window, no services. It runs
+  as-is, and an optional MyPlayer-style installer is also built for Start-menu
+  and uninstall integration.
   Its HTML/CSS/JS interface is rendered in a single WebView2 window (wry + tao)
   while the Rust backend owns the phone-facing HTTP server. No extra runtime
   download is needed on Windows 11 / current Windows 10, which include WebView2.
@@ -66,20 +68,45 @@ and unpacked into `%LOCALAPPDATA%\MyMusicServer\bin\` on first use. `ffmpeg` is
 
 ## 2. Build and test
 
-From the project folder (`C:\Users\rakes\Documents\server`):
+From the project folder, build the release app:
 
-```bat
+```powershell
 cargo build --release
 ```
 
-The result is one file:
+The result is `target\release\MyMusicServer.exe`. Release builds use the Windows
+GUI subsystem, so double-clicking the `.exe` opens the window without any
+console window behind it. `build.rs` embeds `assets\MyMusicServer.ico` into the
+executable (using `rc.exe` from the Windows SDK) when the Windows SDK is
+available.
+
+To assemble the downloadable files in `dist\`, copy the app there and run NSIS
+on `installer.nsi` (the version comes from `Cargo.toml`):
+
+```powershell
+$version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+New-Item -ItemType Directory -Force dist | Out-Null
+Copy-Item target\release\MyMusicServer.exe dist\ -Force
+& "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DPRODUCT_VERSION=$version" installer.nsi
+```
+
+If NSIS is not installed, electron-builder's cached copy at
+`%LOCALAPPDATA%\electron-builder\Cache\nsis\nsis-3.0.4.1\Bin\makensis.exe` works
+too. The output is:
 
 ```
-target\release\MyMusicServer.exe
+dist\MyMusicServer.exe               portable app
+dist\MyMusicServer-Setup-0.2.0.exe   installer (versioned like MyPlayer-Setup-<version>.exe)
 ```
 
-Release builds use the Windows GUI subsystem, so double-clicking the `.exe`
-opens the window without any console window behind it.
+The installer mirrors MyPlayer's assisted setup: choose **Only for me** (default,
+`%LOCALAPPDATA%\Programs\MyMusicServer`) or **Anyone who uses this computer**
+(elevates through UAC, `%ProgramFiles%\MyMusicServer`), pick the install folder,
+install, then Finish with **Run MyMusicServer** checked. It writes an
+`Uninstall MyMusicServer.exe` uninstaller, registers the app in Windows
+Settings > Installed apps, creates one Start-menu shortcut directly under
+Programs (no desktop shortcut), and removes the old `MyMusicServer` folder,
+desktop shortcut and registry entries left by earlier builds.
 
 Run the automated tests:
 
@@ -115,72 +142,64 @@ The script runs `go vet`, builds `sidecar\bin\hometunes-tailscale.exe` with
 
 ## 3. Using the app
 
-The window has a sidebar with **Overview**, **Pairing**, **Library**, **Tailscale**
-and **Settings**, a live status pill in the top bar, and Start/Stop plus Refresh
-network buttons always within reach.
+The window is a compact, frameless, always-on-top black glass card. Before the
+server starts, one vertical column shows, in order: **Choose a music folder**,
+**Remote · Tailscale**, **Connections** (only **Anywhere (Tailscale)**), **Port**,
+**Start server**, and **Refresh network**. After starting, the QR code and the
+phone status appear at the top and the setup controls move below. After
+pairing, the window opens **Home** with the connected phone's name and the
+number of songs found in the folder.
 
 1. **Start `MyMusicServer.exe`.**
-2. **Music folder.** Press **Choose folder** (on Overview or Library) and pick
-   the top folder of your music. `.mp3` and `.m4a` files in every subfolder are
-   included.
-3. **Connection.**
-   - **Port** – default `8080`. It can only be changed while the server is
-     stopped.
-   - **Home Wi-Fi / Anywhere (Tailscale)** – which address the phone should
-     use. If Tailscale is detected, **Anywhere (Tailscale)** is selected by
-     default. If Tailscale is not found, an amber note explains how to set it
-     up and Home Wi-Fi stays selected.
-   - **Server address** shows the exact URL for the selected mode. When the
-     server is running, **Listening on** lists every address it is bound to
-     (the Wi-Fi address and the Tailscale address are both served whenever
-     both exist).
-   - **Start server** scans the folder and starts listening. **Stop server**
-     stops listening and cancels active streams.
-   - **Refresh network** re-detects Wi-Fi and Tailscale addresses. It is
-     available while the server is stopped.
-4. **Built-in Tailscale.** The **Tailscale** page turns an embedded Tailscale
-   node on or off without installing Tailscale on Windows.
-   - **Turn on** starts the node and opens Tailscale's sign-in page in your
+2. **Music folder.** Press **Change music folder** (or **Choose a music
+   folder** on first run) and pick the top folder of your music. `.mp3` and
+   `.m4a` files in every subfolder are included.
+3. **Remote · Tailscale.** The switch turns the embedded Tailscale node on or
+   off without installing Tailscale on Windows.
+   - Turning it on starts the node and opens Tailscale's sign-in page in your
      default browser. Sign in with the same Tailscale account as your phone.
      Approve the computer in Tailscale if prompted.
-   - The card shows one of: **Off**, **Not signed in**, **Connecting…**,
-     **Sign in required** (with the `https://login.tailscale.com/a/…` link),
-     **Waiting for approval in Tailscale**, **Connected · 100.x.y.z**, or the
-     helper's error. The signed-in state is remembered across restarts until
-     you press **Sign out**.
+   - The card shows the connection status (for example `Connected` and
+     `Signed in · 100.x.y.z`) and any helper error. The signed-in state is
+     remembered across restarts until you press **Sign out**.
    - **Sign in** opens the browser again (and starts the node if it was off).
-     **Sign out** stops the node, forgets its identity on this computer, turns
-     the switch off and falls back to Wi-Fi / a separately installed Tailscale.
-   - Turning built-in Tailscale on or off works while the server is running.
-     When the `100.x.y.z` address becomes available it is selected
-     automatically for **Anywhere (Tailscale)** and both Wi-Fi and Tailscale
-     keep being served. The phone still needs its own Tailscale connection.
-5. **Status pill** (top right) is always one of:
-   `Stopped`, `Scanning`, `Waiting for phone`, `Paired`, `Streaming`, `Error`.
-   Problems (port already in use, folder missing, no network address, cannot
-   write settings) appear in a red **NEEDS ATTENTION** banner at the top of the
-   window and can be dismissed.
-   Scanning, rescanning and streaming all happen off the UI thread, so the
-   window stays responsive.
-6. **Phone pairing.**
-   - While waiting for a phone you see the 6-digit pairing code, the QR code
-     and the URI it encodes:
-     `hometunes://pair?host=<ip>&port=<port>&code=<code>`.
-   - Enter the code (or scan the QR code) in the MyMusicServer phone app. The first
-     phone that sends the right code pairs and receives a random 256-bit key.
-     Every other phone is refused with `409 already_paired`, including
+     **Sign out** stops the node, forgets its identity on this computer and
+     switches the node off. Removing the Tailscale app from Windows is not
+     required.
+4. **Connections (Anywhere only).** The single **Anywhere (Tailscale)** option
+   is selected when Tailscale is connected; it is greyed out with a short hint
+   until Tailscale is turned on and signed in. The **Server address** row shows
+   the URL encoded in the QR code, with a copy button. Problems (port already
+   in use, folder missing, no network address, cannot write settings) appear
+   in a **Needs attention** banner at the top of the window and can be
+   dismissed. Scanning, rescanning and streaming all happen off the UI thread,
+   so the window stays responsive.
+5. **Port.** Default `8080`. It can only be changed while the server is
+   stopped; invalid values show an inline message.
+6. **Start / Refresh.** **Start server** requires a chosen folder and a
+   connected Tailscale address, scans the folder, and starts listening. While
+   running, the button becomes **Stop server**, which stops listening and
+   cancels active streams. **Refresh network** re-detects Wi-Fi and Tailscale
+   addresses while the server is stopped.
+7. **Phone pairing.**
+   - After **Start server**, the QR code appears at the top, with the phone
+     status card below it. The 6-digit pairing code is shown under the QR code
+     (the URI it encodes is `hometunes://pair?host=<ip>&port=<port>&code=<code>`).
+   - Enter the code (or scan the QR code) in the MyMusicServer phone app. The
+     first phone that sends the right code pairs and receives a random 256-bit
+     key. Every other phone is refused with `409 already_paired`, including
      simultaneous attempts.
-   - After pairing, the page shows the phone's name and a **Remove phone**
-     button (with a confirmation dialog). Removing the phone invalidates its key immediately, cuts any
-     stream that is still downloading, saves the change and creates a fresh
-     pairing code.
+   - After pairing, the window opens **Home**, showing the phone name as
+     connected and the number of songs found in the folder. **Rescan** picks
+     up added or removed songs even while the server is running;
+     `library_version` only increases when the library content actually
+     changed. Files that could not be read are reported below the song count.
+   - The trash button on the phone card opens a **Remove phone** confirmation.
+     Removing the phone invalidates its key immediately, cuts any stream that
+     is still downloading, saves the change and creates a fresh pairing code.
    - After 5 wrong codes, pairing is paused for 60 seconds, the code is rotated,
      and the card shows a live countdown. During the pause every attempt is
      refused with `429 too_many_attempts`.
-7. **Library.** Shows **Songs found** and **Files skipped** (unreadable or
-   invalid audio files). **Rescan** picks up added or removed songs even while
-   the server is running; `library_version` only increases when the library
-   content actually changed.
 8. **Closing the window** stops the server and exits. Nothing runs in the
    background.
 
@@ -815,6 +834,9 @@ built-in Tailscale off falls back to it automatically.
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | The wry/tao WebView2 desktop window (release builds are `windows_subsystem = "windows"`), with a runtime-drawn window icon. |
+| `build.rs` | Compiles `assets/MyMusicServer.ico` into the exe with `rc.exe` (when present in the Windows SDK). |
+| `assets/MyMusicServer.ico` | App icon (multi-size, 16–256 px) used by the exe, installer and uninstaller. |
+| `installer.nsi` | MyPlayer-style assisted NSIS installer/uninstaller script (uses `installer/include/UAC.nsh` and `installer/plugins/x86-unicode/UAC.dll`). |
 | `src/desktop.rs` | Loopback-only (`127.0.0.1`) control API with a per-launch token, plus the embedded UI assets and pairing QR SVG endpoint. |
 | `ui/` | The interface: `index.html`, `styles.css`, `app.js`, `favicon.svg` (compiled into the exe via `include_str!`). |
 | `src/backend.rs` | Background actor that owns the server runtime: start/stop, scanning, rescan, listener tasks, status for the window. |

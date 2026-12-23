@@ -1,4 +1,4 @@
-﻿//! MyMusicServer desktop window.
+//! MyMusicServer desktop window.
 //!
 //! The window is a WebView2 shell (wry + tao) showing the embedded HTML/CSS/JS
 //! interface. All server work happens in the `mymusicserver` library on a
@@ -11,11 +11,11 @@
 use mymusicserver::backend::Backend;
 use mymusicserver::core::Core;
 use mymusicserver::desktop;
-use mymusicserver::settings::{default_settings_path, migrate_legacy_data};
+use mymusicserver::settings::{default_settings_path, local_data_dir, migrate_legacy_data};
 use std::sync::Arc;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, Theme, WindowBuilder};
 use wry::WebViewBuilder;
 
@@ -31,16 +31,25 @@ fn main() {
 
 fn run() -> Result<(), String> {
     migrate_legacy_data();
+
+    // Keep the WebView2 cache beside the app's other local data instead of
+    // creating a "MyMusicServer.exe.WebView2" folder next to the executable.
+    let webview_data = local_data_dir().join("WebView2");
+    let _ = std::fs::create_dir_all(&webview_data);
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview_data);
+
     let core = Core::load(default_settings_path());
     let backend = Arc::new(Backend::new(core, None));
     let control = desktop::start_control_server(Arc::downgrade(&backend))?;
 
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
     let mut builder = WindowBuilder::new()
         .with_title("MyMusicServer")
-        .with_inner_size(LogicalSize::new(1120.0, 760.0))
-        .with_min_inner_size(LogicalSize::new(900.0, 640.0))
-        .with_resizable(true)
+        .with_inner_size(LogicalSize::new(385.0, 660.0))
+        .with_resizable(false)
+        .with_decorations(false)
+        .with_always_on_top(true)
         .with_theme(Some(Theme::Dark));
     if let Some(icon) = app_icon() {
         builder = builder.with_window_icon(Some(icon));
@@ -53,7 +62,10 @@ fn run() -> Result<(), String> {
     let navigation_origin = origin.clone();
     let webview = WebViewBuilder::new()
         .with_url(control.url())
-        .with_background_color((11, 11, 13, 255))
+        .with_background_color((33, 33, 33, 255))
+        .with_ipc_handler(move |request| {
+            let _ = proxy.send_event(request.body().clone());
+        })
         .with_devtools(cfg!(debug_assertions))
         .with_navigation_handler(move |target| target.starts_with(&navigation_origin))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
@@ -68,12 +80,21 @@ fn run() -> Result<(), String> {
     let window = Some(window);
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        let _ = &window;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
+        let mut close = matches!(
+            event,
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. }
+        );
+        if let (Event::UserEvent(command), Some(window)) = (&event, &window) {
+            match command.as_str() {
+                "drag" => {
+                    let _ = window.drag_window();
+                }
+                "min" => window.set_minimized(true),
+                "close" => close = true,
+                _ => {}
+            }
+        }
+        if close {
             let _ = webview.take();
             let _ = backend.take();
             *control_flow = ControlFlow::Exit;
@@ -82,7 +103,7 @@ fn run() -> Result<(), String> {
 }
 
 /// Small procedural app icon: dark glass tile with an equalizer in the
-/// mint-to-sky gradient used by the interface.
+/// white-to-grey gradient used by the interface.
 fn app_icon() -> Option<Icon> {
     const SIZE: i32 = 64;
     let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
@@ -101,9 +122,9 @@ fn app_icon() -> Option<Icon> {
 
             let t = y as f32 / (SIZE - 1) as f32;
             let mut color = [
-                27.0 - 12.0 * t,
-                29.0 - 12.0 * t,
-                36.0 - 15.0 * t,
+                42.0 - 21.0 * t,
+                42.0 - 21.0 * t,
+                42.0 - 21.0 * t,
             ];
 
             // Thin glass highlight along the rounded border.
@@ -114,7 +135,7 @@ fn app_icon() -> Option<Icon> {
                 }
             }
 
-            // Equalizer bars, mint at the top fading to sky blue below.
+            // Equalizer bars, white fading to grey.
             for (bar_x, bar_height) in bars {
                 let bar_distance = rounded_rect_sdf(
                     px,
@@ -129,9 +150,9 @@ fn app_icon() -> Option<Icon> {
                 if coverage > 0.0 {
                     let bar_t = ((py - (32.0 - bar_height * 0.5)) / bar_height).clamp(0.0, 1.0);
                     let bar = [
-                        94.0 + (96.0 - 94.0) * bar_t,
-                        234.0 + (165.0 - 234.0) * bar_t,
-                        212.0 + (250.0 - 212.0) * bar_t,
+                        249.0 - 100.0 * bar_t,
+                        249.0 - 100.0 * bar_t,
+                        249.0 - 100.0 * bar_t,
                     ];
                     for channel in 0..3 {
                         color[channel] += (bar[channel] - color[channel]) * coverage;

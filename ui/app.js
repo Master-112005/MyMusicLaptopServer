@@ -11,32 +11,9 @@
   const TOKEN_HEADER = 'x-mymusicserver-token';
   const POLL_MS = 350;
   const DEFAULT_PAIR_DESC =
-    'Enter this code in the MyMusicServer app on your phone, or scan the QR code with the app.';
+    'Scan the QR code with the MyMusicServer phone app, or type this 6-digit code.';
   const DEFAULT_QR_UNAVAILABLE =
-    'Connect to Wi-Fi or Tailscale, then refresh the network.';
-
-  const PAGE_META = {
-    overview: {
-      title: 'Overview',
-      subtitle: 'Your music, streamed privately to one phone.',
-    },
-    pairing: {
-      title: 'Pairing',
-      subtitle: 'Connect the MyMusicServer app on your phone.',
-    },
-    library: {
-      title: 'Library',
-      subtitle: 'Songs and folders on this computer.',
-    },
-    tailscale: {
-      title: 'Tailscale',
-      subtitle: 'Reach this laptop privately from anywhere.',
-    },
-    settings: {
-      title: 'Settings',
-      subtitle: 'Port, storage and app information.',
-    },
-  };
+    'Turn on Tailscale and sign in, then press Refresh network.';
 
   const TONE_CLASSES = ['tone-muted', 'tone-amber', 'tone-red', 'tone-green', 'tone-blue', 'tone-violet'];
   const numberFormat = new Intl.NumberFormat();
@@ -45,13 +22,14 @@
   const qsa = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
   let state = null;
-  let currentPage = 'overview';
   let connectionError = null;
   let folderPickerOpen = false;
   let portDirty = false;
   let portError = '';
   let qrKey = '';
   let polling = false;
+  let loadedOnce = false;
+  let lastView = '';
   const pending = new Set();
   const lockout = { active: false, until: 0, total: 0 };
 
@@ -80,7 +58,7 @@
   }
 
   function iconMarkup(name, className = 'icon') {
-    return `<svg class="${className}"><use href="#i-${name}"></use></svg>`;
+    return `<svg class="${className}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
   }
 
   // ---------------------------------------------------------------------
@@ -208,35 +186,13 @@
       const next = await response.json();
       connectionError = null;
       applyState(next);
-    } catch (error) {
+    } catch {
       connectionError =
         'Lost contact with the MyMusicServer background process. Keep this window open; retrying…';
       renderErrorBanner();
     } finally {
       polling = false;
     }
-  }
-
-  // ---------------------------------------------------------------------
-  // Navigation
-  // ---------------------------------------------------------------------
-
-  function navigate(page) {
-    if (!PAGE_META[page]) page = 'overview';
-    const changed = currentPage !== page;
-    currentPage = page;
-    qsa('.nav-item').forEach((item) => {
-      const active = item.dataset.nav === page;
-      item.classList.toggle('active', active);
-      if (active) item.setAttribute('aria-current', 'page');
-      else item.removeAttribute('aria-current');
-    });
-    qsa('.view').forEach((view) => {
-      view.hidden = view.dataset.view !== page;
-    });
-    setText('pageTitle', PAGE_META[page].title);
-    setText('pageSubtitle', PAGE_META[page].subtitle);
-    if (changed) $('content').scrollTop = 0;
   }
 
   // ---------------------------------------------------------------------
@@ -283,12 +239,15 @@
   function tickLockout() {
     if (!state) return;
     const ms = lockout.active ? Math.max(0, lockout.until - Date.now()) : 0;
-    const locked = Boolean(state.running) && lockout.active && ms > 0;
+    const locked =
+      Boolean(state.running) && !state.pairing.pairedDevice && lockout.active && ms > 0;
     const seconds = locked ? Math.ceil(ms / 1000) : 0;
-    const percent = locked && lockout.total > 0 ? Math.max(0, Math.min(100, (ms / lockout.total) * 100)) : 0;
+    const percent =
+      locked && lockout.total > 0
+        ? Math.max(0, Math.min(100, (ms / lockout.total) * 100))
+        : 0;
 
     $('pairCode').classList.toggle('locked', locked);
-    $('heroCode').classList.toggle('locked', locked);
     setHidden('lockoutBox', !locked);
     setText('lockoutSeconds', `${seconds} s`);
     const bar = $('lockoutBar');
@@ -299,12 +258,6 @@
       locked
         ? `Too many wrong codes. Pairing is paused for ${seconds} second${seconds === 1 ? '' : 's'}; a fresh code is ready when the pause ends.`
         : DEFAULT_PAIR_DESC
-    );
-    setText(
-      'heroPairSub',
-      locked
-        ? `Paused · ${seconds}s`
-        : 'Scan or type this code in the MyMusicServer phone app.'
     );
 
     if (lockout.active && ms <= 0) {
@@ -320,17 +273,17 @@
 
   function updateQr(s) {
     const hasAddress = Boolean(s.connection.advertisedIp);
-    const ready = Boolean(s.running) && hasAddress;
+    const ready = Boolean(s.running) && hasAddress && !s.pairing.pairedDevice;
     const key = ready
       ? s.pairing.uri || `${s.pairing.code}@${s.connection.advertisedIp}:${s.port}`
       : '';
 
-    setHidden('pairQrSpotlight', !hasAddress);
-    setHidden('pairQrUnavailable', hasAddress);
+    setHidden('qrWrap', !hasAddress);
+    setHidden('qrUnavailable', hasAddress);
     if (!hasAddress) {
       setText(
-        'pairQrUnavailableText',
-        s.connection.addressHint || s.connection.networkHint || DEFAULT_QR_UNAVAILABLE
+        'qrUnavailableText',
+        s.connection.networkHint || s.connection.addressHint || DEFAULT_QR_UNAVAILABLE
       );
     }
 
@@ -362,19 +315,20 @@
     if (!state) return;
     const running = Boolean(state.running);
     const input = $('portInput');
-    setText('portBadge', state.port);
+    setText('portMini', state.port);
     if (!portDirty && document.activeElement !== input) {
       const value = String(state.port);
       if (input.value !== value) input.value = value;
     }
-    input.disabled = running;
+    input.disabled = running || pending.has('set_port');
     const raw = input.value.trim();
     const changed = raw !== String(state.port);
     setHidden('portRunningHint', !running);
     const errorEl = $('portError');
     errorEl.hidden = !portError;
     if (portError) setText(errorEl, portError);
-    $('savePortBtn').disabled = running || pending.has('set_port') || !portDirty || !changed;
+    $('savePortBtn').disabled =
+      running || pending.has('set_port') || !portDirty || !changed;
   }
 
   async function savePort() {
@@ -408,17 +362,21 @@
 
   async function toggleServer(button) {
     if (!state || state.scanning) return;
-    const wasRunning = state.running;
+    const wasRunning = Boolean(state.running);
+    if (!wasRunning) {
+      if (!state.folder) {
+        toast('Choose a music folder first.', 'info');
+        return;
+      }
+      if (!state.modes.anywhere.available) {
+        toast('Turn on Tailscale and sign in, then press Refresh network.', 'info');
+        return;
+      }
+    }
     const ok = await runAction(button, wasRunning ? 'stop' : 'start');
     if (!ok) return;
     await poll();
     if (wasRunning) toast('Server stopped.', 'info');
-  }
-
-  async function startServer(button) {
-    if (!state || state.running) return;
-    const ok = await runAction(button, 'start');
-    if (ok) await poll();
   }
 
   async function chooseFolder() {
@@ -462,9 +420,9 @@
     }
   }
 
-  async function setMode(mode, button) {
-    if (!state || state.modes.selected === mode) return;
-    const ok = await runAction(button, 'set_mode', { mode });
+  async function selectAnywhere(button) {
+    if (!state || !state.modes.anywhere.available || state.modes.selected === 'anywhere') return;
+    const ok = await runAction(button, 'set_mode', { mode: 'anywhere' });
     if (ok) await poll();
   }
 
@@ -533,278 +491,89 @@
   // Rendering
   // ---------------------------------------------------------------------
 
-  function heroCopy(s) {
-    const running = Boolean(s.running);
-    const scanning = Boolean(s.scanning);
-    const device = s.pairing.pairedDevice;
-
-    if (s.status === 'error' || s.phase === 'error') {
-      return {
-        eyebrow: 'NEEDS ATTENTION',
-        title: "The server couldn't start",
-        text:
-          s.error ||
-          'Check the message above, fix the problem, then press Start server again.',
-      };
-    }
-    if (running) {
-      if (scanning) {
-        return {
-          eyebrow: 'SCANNING LIBRARY',
-          title: 'Looking through your music…',
-          text: 'Reading tags and cover art from your folder. Pairing opens as soon as the scan finishes.',
-        };
-      }
-      if (s.status === 'streaming') {
-        return {
-          eyebrow: 'STREAMING',
-          title: 'Music is playing',
-          text: `${device || 'Your phone'} is streaming from this laptop right now. You can close this window to keep it running.`,
-        };
-      }
-      if (device) {
-        return {
-          eyebrow: 'PHONE PAIRED',
-          title: 'Your music is ready to stream',
-          text: `${device} is paired and can browse your library. Streams are served straight from this computer.`,
-        };
-      }
-      return {
-        eyebrow: 'WAITING FOR PHONE',
-        title: 'Ready to pair your phone',
-        text: 'Open MyMusicServer on your phone, then scan the QR code or type the 6-digit code. This laptop is listening on your network.',
-      };
-    }
-    if (s.folder) {
-      return {
-        eyebrow: 'SERVER STOPPED',
-        title: 'Ready to share your music',
-        text: 'Start MyMusicServer to scan your folder and show a pairing code for your phone.',
-      };
-    }
-    return {
-      eyebrow: 'SERVER STOPPED',
-      title: 'Ready to share your music',
-      text: 'Choose the folder that holds your music, then start MyMusicServer to show a pairing code for your phone.',
-    };
-  }
-
   function applyState(s) {
     state = s;
     const running = Boolean(s.running);
     const scanning = Boolean(s.scanning);
-    const device = s.pairing.pairedDevice;
-    const folder = s.folder;
+    const device = s.pairing.pairedDevice || null;
+    const folder = s.folder || null;
     const hasAddress = Boolean(s.connection.serverUrl);
-    const lockedNow = lockout.active && lockout.until > Date.now();
+    const view = !running ? 'setup' : device ? 'home' : 'pair';
 
-    document.body.dataset.status = s.status;
+    document.body.dataset.status = s.status || 'stopped';
+    document.body.dataset.view = view;
 
-    // Sidebar ----------------------------------------------------------
-    setText('navCountLibrary', numberFormat.format(s.library.songs));
-    setText('sideStatusLabel', s.statusLabel);
-    setText('sideStatusSub', running ? `Port ${s.port} · ${s.modes.selectedShort}` : `Port ${s.port}`);
-    setText('versionLine', `MyMusicServer v${s.version}`);
-    setText('aboutVersion', s.version);
+    // View switching ---------------------------------------------------
+    setHidden('pairView', view !== 'pair');
+    setHidden('homeView', view !== 'home');
+    setHidden('setupView', view === 'home');
 
-    const pairingDot = $('navDotPairing');
-    pairingDot.hidden = !(running && !device && s.status !== 'scanning');
-    pairingDot.classList.toggle('pulse', s.status === 'waiting');
-    setTone(pairingDot, 'amber');
-
-    const tsDot = $('navDotTailscale');
-    const tsAlert = s.tailscale.enabled && ['amber', 'red'].includes(s.tailscale.statusTone);
-    tsDot.hidden = !tsAlert;
-    setTone(tsDot, s.tailscale.statusTone);
-
-    // Topbar & primary controls ---------------------------------------
-    setText('statusPillLabel', s.statusLabel);
-    setText('topStartLabel', running ? 'Stop server' : 'Start server');
-    $('topStartBtn').querySelector('use').setAttribute('href', running ? '#i-stop' : '#i-play');
-    $('topStartBtn').disabled = scanning || pending.has('start') || pending.has('stop');
-    $('topStartBtn').title = running ? 'Stop the server' : 'Start the server';
-
-    setText('heroStartLabel', running ? 'Stop server' : 'Start server');
-    $('heroStartBtn').querySelector('use').setAttribute('href', running ? '#i-stop' : '#i-play');
-    $('heroStartBtn').disabled = scanning || pending.has('start') || pending.has('stop');
-
-    for (const id of ['topRefreshBtn', 'heroRefreshBtn']) {
-      const btn = $(id);
-      btn.disabled = running || pending.has('refresh_network');
+    if (view !== lastView) {
+      lastView = view;
+      const content = $('content');
+      if (content) content.scrollTop = 0;
     }
 
-    // Hero copy --------------------------------------------------------
-    const copy = heroCopy(s);
-    setText('heroEyebrow', copy.eyebrow);
-    setText('heroTitle', copy.title);
-    setText('heroText', copy.text);
-    setText('heroMode', s.modes.selectedShort);
-    setText('heroPort', s.port);
+    // Pair view (running, waiting for phone) ---------------------------
+    setText('pairEyebrow', scanning ? 'SCANNING YOUR MUSIC' : 'PAIR YOUR PHONE');
+    setText('pairModeBadge', s.modes.selected === 'anywhere' ? 'Tailscale' : s.modes.selectedShort);
+    setHidden('scanState', !scanning);
+    setText('pairCode', s.pairing.prettyCode || '000 000');
+    $('copyCodeBtn').disabled = !s.pairing.code;
+    setText('pairPhoneName', device || 'Phone not connected');
     setText(
-      'heroSongs',
-      `${numberFormat.format(s.library.songs)} ${s.library.songs === 1 ? 'song' : 'songs'}`
+      'pairPhoneSub',
+      device
+        ? 'Connected'
+        : scanning
+          ? 'Waiting for the scan to finish…'
+          : 'Waiting for your phone to pair…'
     );
-    $('heroModeIcon').querySelector('use').setAttribute(
-      'href',
-      s.modes.selected === 'anywhere' ? '#i-globe' : '#i-wifi'
-    );
+    const pairPhoneDot = $('pairPhoneDot');
+    setTone(pairPhoneDot, device ? 'green' : scanning ? 'blue' : 'amber');
+    pairPhoneDot.classList.toggle('pulse', !device && !scanning);
 
-    // Hero side tile ---------------------------------------------------
-    const tileStopped = $('heroTileStopped');
-    const tilePair = $('heroTilePair');
-    const tileNoAddress = $('heroTileNoAddress');
-    const tilePaired = $('heroTilePaired');
-    const showPaired = running && Boolean(device) && s.status !== 'error';
-    const showNoAddress = running && !device && !hasAddress && s.status !== 'error' && !scanning;
-    const showPair = running && !device && hasAddress && s.status !== 'error' && !scanning;
-    const showStopped = !showPaired && !showNoAddress && !showPair;
-
-    tileStopped.hidden = !showStopped;
-    tilePair.hidden = !showPair;
-    tileNoAddress.hidden = !showNoAddress;
-    tilePaired.hidden = !showPaired;
-
-    $('qsFolder').classList.toggle('done', Boolean(folder));
-    setText('qsFolderSub', folder || 'No folder selected yet');
-    $('qsStart').classList.toggle('done', running);
-    $('qsPair').classList.toggle('done', Boolean(device));
+    // Home view (paired) ----------------------------------------------
+    setText('homeAvatar', (device || 'P').trim().charAt(0).toUpperCase() || 'P');
+    setText('homeDeviceName', device || 'Phone');
     setText(
-      'qsPairSub',
-      device ? `${device} is paired` : 'Scan the QR or enter the 6-digit code'
+      'homeDeviceSub',
+      scanning ? 'Connected · scanning library' : s.status === 'streaming' ? 'Streaming now' : 'Connected'
     );
-
-    setText('heroCode', s.pairing.prettyCode || '000 000');
-    setText('heroDeviceName', device || 'Phone');
-    setText('heroDeviceBadge', (device || 'P').trim().charAt(0).toUpperCase() || 'P');
-    setText(
-      'heroDeviceSub',
-      s.status === 'streaming' ? 'Streaming right now' : 'Paired and ready'
-    );
-    setText(
-      'heroNoAddressText',
-      s.connection.addressHint || s.connection.networkHint || DEFAULT_QR_UNAVAILABLE
-    );
-
-    // Connection card --------------------------------------------------
-    setText('modeBadge', s.modes.selectedShort);
-    setText('modeHomeLabel', s.modes.home.label);
-    setText('modeAnywhereLabel', s.modes.anywhere.label);
-
-    const modeHome = $('modeHome');
-    const modeAnywhere = $('modeAnywhere');
-    const modeButtons = [
-      ['home_wifi', modeHome, s.modes.home],
-      ['anywhere', modeAnywhere, s.modes.anywhere],
-    ];
-    for (const [key, btn, info] of modeButtons) {
-      btn.classList.toggle('selected', s.modes.selected === key);
-      btn.setAttribute('aria-pressed', s.modes.selected === key ? 'true' : 'false');
-      btn.disabled = !info.available || pending.has('set_mode');
-    }
-
-    const networkHint = s.connection.networkHint;
-    setHidden('networkHint', !networkHint);
-    if (networkHint) setText('networkHintText', networkHint);
-
-    const addressRow = $('addressRow');
-    addressRow.classList.toggle('has-url', hasAddress);
-    addressRow.classList.toggle('is-empty', !hasAddress);
-    setText('serverUrl', hasAddress ? s.connection.serverUrl : 'Not available yet');
-    $('copyUrlBtn').disabled = !hasAddress;
-
-    const addressHint = s.connection.addressHint;
-    setHidden('addressHint', !addressHint);
-    if (addressHint) setText('addressHintText', addressHint);
-
-    const listenLine = $('listenLine');
-    listenLine.classList.toggle('is-live', running);
-    listenLine.classList.toggle('tone-amber', s.connection.listenTone === 'amber');
-    setText('listenText', s.connection.listenLine);
-
-    // Overview library card -------------------------------------------
-    setText('ovSongs', numberFormat.format(s.library.songs));
-    setText('ovSkipped', numberFormat.format(s.library.skipped));
-    setText('ovFolder', folder || 'No folder chosen yet');
-    $('ovFolder').title = folder || '';
-    setHidden('scanBadge', !scanning);
-    $('ovChooseBtn').disabled = running || pending.has('choose_folder');
-    $('ovRescanBtn').disabled =
-      !running || scanning || !folder || pending.has('rescan');
-
-    // Checklist --------------------------------------------------------
-    const checkFolderDone = Boolean(folder);
-    const checkStartDone = running;
-    const checkPairDone = Boolean(device);
-    const doneCount = [checkFolderDone, checkStartDone, checkPairDone].filter(Boolean).length;
-    setText('checkProgress', `${doneCount} of 3 done`);
-
-    const checkFolder = $('checkFolder');
-    checkFolder.classList.toggle('done', checkFolderDone);
-    setText('checkFolderAction', checkFolderDone ? (running ? 'View' : 'Change') : 'Choose');
-    setText(
-      'checkFolderSub',
-      folder || 'Pick the top folder of your music collection'
-    );
-
-    const checkStart = $('checkStart');
-    checkStart.classList.toggle('done', checkStartDone);
-    setText('checkStartAction', running ? 'Running' : 'Start');
-    setText(
-      'checkStartSub',
-      running ? `Running on port ${s.port}` : 'Scans the folder and starts listening'
-    );
-    checkStart.disabled = scanning || (!running && pending.has('start'));
-
-    const checkPair = $('checkPair');
-    checkPair.classList.toggle('done', checkPairDone);
-    setText('checkPairAction', checkPairDone ? 'Manage' : 'Open');
-    setText(
-      'checkPairSub',
-      device ? `${device} is paired` : 'Use the pairing code or scan the QR code'
-    );
-
-    setText('ovStoragePath', s.storage.appDataDir);
-
-    // Pairing view -----------------------------------------------------
-    setHidden('pairNotRunning', running);
-    setHidden('pairWaiting', !running || Boolean(device));
-    setHidden('pairPaired', !device);
-
-    $('pairStartBtn').disabled = scanning || pending.has('start');
-    $('pairChooseBtn').disabled = folderPickerOpen || pending.has('choose_folder');
-
-    if (running && !device) {
-      setText('pairCode', s.pairing.prettyCode || '000 000');
-      setText('pairAddress', s.connection.serverUrl || '—');
-      setText('pairUri', s.pairing.uri || '—');
-      $('copyAddressBtn').disabled = !s.connection.serverUrl;
-      $('copyUriBtn').disabled = !s.pairing.uri;
-      setText('pairModeLabel', s.modes.selectedShort);
-    }
-
-    if (device) {
-      setText('pairedDeviceName', device);
-      const streaming = s.status === 'streaming';
-      $('pairedStatus').classList.toggle('is-streaming', streaming);
+    setTone($('homeDeviceDot'), 'green');
+    setText('homeSongCount', numberFormat.format(s.library.songs));
+    setText('homeSongLabel', s.library.songs === 1 ? 'song found in your folder' : 'songs found in your folder');
+    setText('homeFolder', folder || 'No folder chosen yet');
+    $('homeFolder').title = folder || '';
+    const skipped = Number(s.library.skipped) || 0;
+    setHidden('homeSkipped', skipped <= 0);
+    if (skipped > 0) {
       setText(
-        'pairedStatusText',
-        !running ? 'Paired · server stopped' : streaming ? 'Streaming now' : 'Ready to stream'
+        'homeSkipped',
+        `${numberFormat.format(skipped)} file${skipped === 1 ? '' : 's'} skipped because ${
+          skipped === 1 ? 'it could not' : 'they could not'
+        } be read.`
       );
     }
+    $('homeRescanBtn').disabled = scanning || !folder || !running || pending.has('rescan');
+    setText('homeRescanLabel', scanning ? 'Scanning…' : 'Rescan');
+    $('homeStopBtn').disabled = scanning || pending.has('stop') || pending.has('start');
 
-    // Library view -----------------------------------------------------
-    setText('libSongs', numberFormat.format(s.library.songs));
-    setText('libSkipped', numberFormat.format(s.library.skipped));
-    setText('libFolder', folder || 'No folder chosen yet');
-    $('copyFolderBtn').disabled = !folder;
-    setHidden('libScanBadge', !scanning);
-    setHidden('libRunningHint', !running);
-    $('libChooseBtn').disabled = running || folderPickerOpen || pending.has('choose_folder');
-    $('libRescanBtn').disabled =
-      !running || scanning || !folder || pending.has('rescan');
-    setText('libRescanLabel', scanning ? 'Scanning…' : 'Rescan library');
+    // Setup · music folder ---------------------------------------------
+    setText(
+      'folderCount',
+      folder ? `${numberFormat.format(s.library.songs)} ${s.library.songs === 1 ? 'song' : 'songs'}` : ''
+    );
+    setText('folderPath', folder || 'No folder chosen yet');
+    $('folderPath').classList.toggle('is-empty', !folder);
+    $('folderPath').title = folder || '';
+    $('chooseFolderBtn').disabled = running || folderPickerOpen || pending.has('choose_folder');
+    setText(
+      'chooseFolderLabel',
+      folderPickerOpen ? 'Choosing…' : folder ? 'Change music folder' : 'Choose a music folder'
+    );
 
-    // Tailscale view ---------------------------------------------------
+    // Setup · Tailscale -------------------------------------------------
     const ts = s.tailscale;
     const tsSwitch = $('tsSwitch');
     tsSwitch.setAttribute('aria-checked', ts.enabled ? 'true' : 'false');
@@ -841,22 +610,62 @@
 
     $('tsSignInBtn').disabled = !ts.canSignIn || pending.has('tailscale_sign_in');
     $('tsSignOutBtn').disabled = !ts.canSignOut || pending.has('tailscale_sign_out');
-    const tsToggleBtn = $('tsToggleBtn');
-    setText(tsToggleBtn, ts.enabled ? 'Turn off' : 'Turn on');
-    tsToggleBtn.disabled = pending.has('tailscale_toggle');
+    $('tsOpenUrlBtn').disabled = !ts.authUrl;
+    $('tsCopyUrlBtn').disabled = !ts.authUrl;
 
-    // Settings storage paths ------------------------------------------
-    setText('storageSettings', `${s.storage.appDataDir}\\settings.json`);
-    setText('storageTailscale', `${s.storage.appDataDir}\\tailscale`);
-    setText('storageHelper', s.storage.helperDir || `${s.storage.localDataDir}\\bin`);
+    // Setup · Connections (Anywhere only) ------------------------------
+    setText('modeAnywhereLabel', s.modes.anywhere.label || 'Anywhere (Tailscale)');
+    const modeAnywhere = $('modeAnywhere');
+    const selectedAnywhere = s.modes.selected === 'anywhere';
+    modeAnywhere.classList.toggle('selected', selectedAnywhere);
+    modeAnywhere.setAttribute('aria-pressed', selectedAnywhere ? 'true' : 'false');
+    modeAnywhere.disabled = !s.modes.anywhere.available || pending.has('set_mode');
 
-    // Error banner, lockout and QR ------------------------------------
+    const connectionHint = s.modes.anywhere.available
+      ? s.connection.addressHint || ''
+      : 'Turn on Tailscale and sign in, then press Refresh network.';
+    setHidden('connectionHint', !connectionHint);
+    if (connectionHint) setText('connectionHint', connectionHint);
+
+    const addressRow = $('addressRow');
+    addressRow.classList.toggle('has-url', hasAddress);
+    addressRow.classList.toggle('is-empty', !hasAddress);
+    setText('serverUrl', hasAddress ? s.connection.serverUrl : 'Not available yet');
+    $('copyUrlBtn').disabled = !hasAddress;
+
+    const listenLine = $('listenLine');
+    listenLine.classList.toggle('is-live', running);
+    listenLine.classList.toggle('tone-amber', s.connection.listenTone === 'amber');
+    const listenText = (s.connection.listenLine || '').replace(
+      /\s+Both the private Wi-Fi and Tailscale addresses are served when available\.?$/,
+      ''
+    );
+    setText('listenText', listenText);
+    setHidden(listenLine, !running);
+
+    // Setup · Start / Refresh ------------------------------------------
+    const startBtn = $('startBtn');
+    const busyLifecycle = pending.has('start') || pending.has('stop');
+    startBtn.disabled = scanning || busyLifecycle;
+    const startUse = startBtn.querySelector('use');
+    if (startUse) startUse.setAttribute('href', running ? '#i-stop' : '#i-play');
+    setText(
+      'startLabel',
+      running
+        ? pending.has('stop')
+          ? 'Stopping…'
+          : 'Stop server'
+        : pending.has('start')
+          ? 'Starting…'
+          : 'Start server'
+    );
+    $('refreshBtn').disabled = running || pending.has('refresh_network');
+
+    // Error banner, lockout, QR and port -------------------------------
     renderErrorBanner();
     syncLockout(s.pairing.lockoutRemainingMs);
     tickLockout();
     updateQr(s);
-
-    // Port editor ------------------------------------------------------
     paintPort();
 
     if (!loadedOnce) {
@@ -865,78 +674,33 @@
     }
   }
 
-  let loadedOnce = false;
-
   // ---------------------------------------------------------------------
   // Event wiring
   // ---------------------------------------------------------------------
 
   function wire() {
-    qsa('.nav-item').forEach((item) => {
-      item.addEventListener('click', () => navigate(item.dataset.nav));
-    });
-    qsa('[data-nav-link]').forEach((item) => {
-      item.addEventListener('click', (event) => {
-        event.preventDefault();
-        navigate(item.dataset.navLink);
-      });
-    });
-    $('sideStatus').addEventListener('click', () => navigate('overview'));
-
     // Server lifecycle
-    $('topStartBtn').addEventListener('click', (e) => toggleServer(e.currentTarget));
-    $('heroStartBtn').addEventListener('click', (e) => toggleServer(e.currentTarget));
-    $('pairStartBtn').addEventListener('click', (e) => toggleServer(e.currentTarget));
+    $('startBtn').addEventListener('click', (e) => toggleServer(e.currentTarget));
+    $('homeStopBtn').addEventListener('click', (e) => toggleServer(e.currentTarget));
 
     // Network
-    $('topRefreshBtn').addEventListener('click', (e) => refreshNetwork(e.currentTarget));
-    $('heroRefreshBtn').addEventListener('click', (e) => refreshNetwork(e.currentTarget));
-    $('modeHome').addEventListener('click', (e) => setMode('home_wifi', e.currentTarget));
-    $('modeAnywhere').addEventListener('click', (e) => setMode('anywhere', e.currentTarget));
+    $('refreshBtn').addEventListener('click', (e) => refreshNetwork(e.currentTarget));
+    $('modeAnywhere').addEventListener('click', (e) => selectAnywhere(e.currentTarget));
 
     // Folder & library
-    for (const id of ['ovChooseBtn', 'pairChooseBtn', 'libChooseBtn']) {
-      $(id).addEventListener('click', () => chooseFolder());
-    }
-    for (const id of ['ovRescanBtn', 'libRescanBtn']) {
-      $(id).addEventListener('click', (e) => rescan(e.currentTarget));
-    }
-    $('copyFolderBtn').addEventListener('click', () => {
-      if (state && state.folder) copyText(state.folder, 'Folder path copied.');
-    });
+    $('chooseFolderBtn').addEventListener('click', () => chooseFolder());
+    $('homeRescanBtn').addEventListener('click', (e) => rescan(e.currentTarget));
 
     // Copy buttons
     $('copyUrlBtn').addEventListener('click', () => {
       if (state) copyText(state.connection.serverUrl, 'Server address copied.');
     });
-    $('copyAddressBtn').addEventListener('click', () => {
-      if (state) copyText(state.connection.serverUrl, 'Server address copied.');
-    });
     $('copyCodeBtn').addEventListener('click', () => {
       if (state) copyText(state.pairing.code, 'Pairing code copied.');
     });
-    $('copyUriBtn').addEventListener('click', () => {
-      if (state) copyText(state.pairing.uri, 'Pairing link copied.');
-    });
-
-    // Hero and checklist links
-    $('heroPairBtn').addEventListener('click', () => navigate('pairing'));
-    $('checkFolder').addEventListener('click', () => {
-      if (state && state.running) {
-        navigate('library');
-        toast('Stop the server before choosing a different folder.', 'info');
-      } else {
-        chooseFolder();
-      }
-    });
-    $('checkStart').addEventListener('click', (e) => {
-      if (state && state.running) return;
-      startServer(e.currentTarget);
-    });
-    $('checkPair').addEventListener('click', () => navigate('pairing'));
 
     // Remove phone modal
-    $('removePhoneBtn').addEventListener('click', openRemoveModal);
+    $('homeRemoveBtn').addEventListener('click', openRemoveModal);
     $('confirmCancelBtn').addEventListener('click', closeRemoveModal);
     $('confirmRemoveBtn').addEventListener('click', confirmRemovePhone);
     $('confirmRemove').addEventListener('click', (event) => {
@@ -945,7 +709,6 @@
 
     // Tailscale
     $('tsSwitch').addEventListener('click', (e) => toggleTailscale(e.currentTarget));
-    $('tsToggleBtn').addEventListener('click', (e) => toggleTailscale(e.currentTarget));
     $('tsSignInBtn').addEventListener('click', (e) => tailscaleSignIn(e.currentTarget));
     $('tsSignOutBtn').addEventListener('click', (e) => tailscaleSignOut(e.currentTarget));
     $('tsOpenUrlBtn').addEventListener('click', (e) => openTailscaleUrl(e.currentTarget));
@@ -955,7 +718,7 @@
       }
     });
 
-    // Settings port
+    // Port
     $('portInput').addEventListener('input', () => {
       portDirty = true;
       portError = '';
@@ -989,9 +752,18 @@
   // Start
   // ---------------------------------------------------------------------
 
-  navigate('overview');
   wire();
   poll();
   setInterval(poll, POLL_MS);
   setInterval(tickLockout, 100);
 })();
+
+// Frameless window: drag, minimize and close are handled by the Rust shell.
+document.getElementById('winbar').addEventListener('mousedown', (event) => {
+  if (event.button !== 0) return;
+  const button = event.target.closest('[data-win]');
+  if (!button) window.ipc?.postMessage('drag');
+});
+document.querySelectorAll('[data-win]').forEach((button) =>
+  button.addEventListener('click', () => window.ipc?.postMessage(button.dataset.win))
+);

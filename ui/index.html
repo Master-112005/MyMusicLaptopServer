@@ -1,826 +1,279 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <title>MyMusicServer</title>
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/styles.css" />
-  </head>
-  <body data-status="stopped">
-    <!-- Inline icon sprite ------------------------------------------------->
-    <svg class="sprite" aria-hidden="true" focusable="false">
-      <symbol id="i-logo" viewBox="0 0 24 24">
-        <rect x="4" y="9" width="2.2" height="6" rx="1.1" />
-        <rect x="8.2" y="3.5" width="2.2" height="17" rx="1.1" />
-        <rect x="12.4" y="6.5" width="2.2" height="11" rx="1.1" />
-        <rect x="16.6" y="8.5" width="2.2" height="7" rx="1.1" />
-      </symbol>
-      <symbol id="i-overview" viewBox="0 0 24 24">
-        <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
-        <rect x="13.5" y="3.5" width="7" height="7" rx="2" />
-        <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
-        <rect x="13.5" y="13.5" width="7" height="7" rx="2" />
-      </symbol>
-      <symbol id="i-key" viewBox="0 0 24 24">
-        <circle cx="8" cy="15.5" r="4" />
-        <path d="M11 12.5 19.5 4m-3 3 2.6 2.6M14.8 8.7l2 2" />
-      </symbol>
-      <symbol id="i-library" viewBox="0 0 24 24">
-        <path d="M9 18V5.5l10-2V16" />
-        <circle cx="6.5" cy="18" r="2.5" />
-        <circle cx="16.5" cy="16" r="2.5" />
-      </symbol>
-      <symbol id="i-globe" viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M3.5 12h17M12 3c2.6 2.6 3.9 5.6 3.9 9s-1.3 6.4-3.9 9c-2.6-2.6-3.9-5.6-3.9-9S9.4 5.6 12 3Z" />
-      </symbol>
-      <symbol id="i-settings" viewBox="0 0 24 24">
-        <path d="M4 7h9m4 0h3M4 17h3m4 0h9M4 12h5m4 0h7" />
-        <circle cx="15" cy="7" r="2" />
-        <circle cx="9" cy="17" r="2" />
-        <circle cx="11" cy="12" r="2" />
-      </symbol>
-      <symbol id="i-play" viewBox="0 0 24 24">
-        <path d="M7.5 4.8v14.4L19.5 12 7.5 4.8Z" fill="currentColor" stroke="none" />
-      </symbol>
-      <symbol id="i-stop" viewBox="0 0 24 24">
-        <rect x="6" y="6" width="12" height="12" rx="2.2" fill="currentColor" stroke="none" />
-      </symbol>
-      <symbol id="i-refresh" viewBox="0 0 24 24">
-        <path d="M20 11a8 8 0 1 0-2.3 6.1" />
-        <path d="M20 4.5V11h-6.3" />
-      </symbol>
-      <symbol id="i-copy" viewBox="0 0 24 24">
-        <rect x="8.5" y="8.5" width="11" height="11" rx="2.5" />
-        <path d="M15.5 8.5V6.5a2 2 0 0 0-2-2H6.5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2" />
-      </symbol>
-      <symbol id="i-check" viewBox="0 0 24 24">
-        <path d="m5 12.5 4.5 4.5L19 7.5" />
-      </symbol>
-      <symbol id="i-chevron-right" viewBox="0 0 24 24">
-        <path d="m9 5.5 6.5 6.5L9 18.5" />
-      </symbol>
-      <symbol id="i-arrow-right" viewBox="0 0 24 24">
-        <path d="M4.5 12h15m-6-6 6 6-6 6" />
-      </symbol>
-      <symbol id="i-external" viewBox="0 0 24 24">
-        <path d="M13.5 5H5.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-8" />
-        <path d="M14.5 4.5h5v5M19.5 4.5 11 13" />
-      </symbol>
-      <symbol id="i-folder" viewBox="0 0 24 24">
-        <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z" />
-      </symbol>
-      <symbol id="i-phone" viewBox="0 0 24 24">
-        <rect x="6.5" y="2.8" width="11" height="18.4" rx="3" />
-        <path d="M10.5 18.2h3" />
-      </symbol>
-      <symbol id="i-trash" viewBox="0 0 24 24">
-        <path d="M4.5 7h15M9.5 7V4.8h5V7m-7.5 0 .8 11.8a2 2 0 0 0 2 1.9h4.4a2 2 0 0 0 2-1.9L17 7M10 11v5.5M14 11v5.5" />
-      </symbol>
-      <symbol id="i-warning" viewBox="0 0 24 24">
-        <path d="M12 4 2.9 19.2h18.2L12 4Z" />
-        <path d="M12 9.8v4.4M12 16.9v.2" />
-      </symbol>
-      <symbol id="i-info" viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 11v5.5M12 7.7v.2" />
-      </symbol>
-      <symbol id="i-wifi" viewBox="0 0 24 24">
-        <path d="M3.5 9.5a13 13 0 0 1 17 0M6.5 13a8.5 8.5 0 0 1 11 0M9.6 16.4a4 4 0 0 1 4.8 0" />
-        <circle cx="12" cy="19.2" r=".9" fill="currentColor" stroke="none" />
-      </symbol>
-      <symbol id="i-shield" viewBox="0 0 24 24">
-        <path d="M12 3 5 5.7v5.6c0 4.3 2.8 8.1 7 9.7 4.2-1.6 7-5.4 7-9.7V5.7L12 3Z" />
-        <path d="m9 12 2.2 2.2L15.2 10" />
-      </symbol>
-      <symbol id="i-x" viewBox="0 0 24 24">
-        <path d="m6 6 12 12M18 6 6 18" />
-      </symbol>
-      <symbol id="i-signal" viewBox="0 0 24 24">
-        <path d="M5 18v-4M10 18v-8M15 18V7M20 18V4" />
-      </symbol>
-      <symbol id="i-scan" viewBox="0 0 24 24">
-        <path d="M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5M4 12h16" />
-      </symbol>
-    </svg>
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<meta content="dark" name="color-scheme"/>
+<title>MyMusicServer</title>
+<link href="/favicon.svg" rel="icon" type="image/svg+xml"/>
+<link href="/styles.css" rel="stylesheet"/>
+</head>
+<body data-status="stopped" data-view="setup">
+<svg aria-hidden="true" class="sprite">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 4.8v14.4L19.5 12 7.5 4.8Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 4 2.9 19.2h18.2L12 4Z"/><path d="M12 9.8v4.4M12 16.9v.2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.2"/></symbol>
+</svg>
 
-    <div class="app">
-      <!-- Sidebar --------------------------------------------------------->
-      <aside class="sidebar">
-        <div class="brand">
-          <div class="brand-mark">
-            <svg class="logo-icon"><use href="#i-logo" /></svg>
-          </div>
-          <div class="brand-copy">
-            <span class="brand-name">MyMusicServer</span>
-            <span class="brand-tag">PRIVATE MUSIC STREAM</span>
-          </div>
-        </div>
+<div class="app">
+  <!-- Window bar: drag anywhere except the buttons -->
+  <header class="winbar" id="winbar">
+    <div class="win-title">
+      <span class="win-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><rect x="4" y="9" width="2.2" height="6" rx="1.1"/><rect x="8.2" y="3.5" width="2.2" height="17" rx="1.1"/><rect x="12.4" y="6.5" width="2.2" height="11" rx="1.1"/><rect x="16.6" y="8.5" width="2.2" height="7" rx="1.1"/></svg>
+      </span>
+      <b>MyMusicServer</b>
+    </div>
+    <div class="win-actions">
+      <button class="icon-button" data-win="min" type="button" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 24 24"><path d="M5.5 12h13"/></svg>
+      </button>
+      <button class="icon-button close" data-win="close" type="button" title="Close" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+  </header>
 
-        <nav class="nav" aria-label="Main navigation">
-          <div class="nav-label">Server</div>
-          <button class="nav-item active" type="button" data-nav="overview">
-            <svg class="icon"><use href="#i-overview" /></svg>
-            <span>Overview</span>
-          </button>
-          <button class="nav-item" type="button" data-nav="pairing">
-            <svg class="icon"><use href="#i-key" /></svg>
-            <span>Pairing</span>
-            <span class="nav-dot" id="navDotPairing" hidden></span>
-          </button>
-          <button class="nav-item" type="button" data-nav="library">
-            <svg class="icon"><use href="#i-library" /></svg>
-            <span>Library</span>
-            <span class="nav-count" id="navCountLibrary">0</span>
-          </button>
-
-          <div class="nav-label nav-label-gap">Network</div>
-          <button class="nav-item" type="button" data-nav="tailscale">
-            <svg class="icon"><use href="#i-globe" /></svg>
-            <span>Tailscale</span>
-            <span class="nav-dot" id="navDotTailscale" hidden></span>
-          </button>
-
-          <div class="nav-label nav-label-gap">System</div>
-          <button class="nav-item" type="button" data-nav="settings">
-            <svg class="icon"><use href="#i-settings" /></svg>
-            <span>Settings</span>
-          </button>
-        </nav>
-
-        <div class="sidebar-foot">
-          <button class="side-status" id="sideStatus" type="button" title="Open overview">
-            <span class="status-dot" id="sideDot"></span>
-            <span class="side-status-copy">
-              <strong id="sideStatusLabel">Stopped</strong>
-              <small id="sideStatusSub">Port 8080</small>
-            </span>
-            <svg class="icon icon-sm side-chevron"><use href="#i-chevron-right" /></svg>
-          </button>
-          <div class="version-line" id="versionLine">MyMusicServer</div>
-        </div>
-      </aside>
-
-      <!-- Main ------------------------------------------------------------>
-      <div class="main">
-        <header class="topbar">
-          <div class="page-head">
-            <h1 id="pageTitle">Overview</h1>
-            <p id="pageSubtitle">Your music, streamed privately to one phone.</p>
-          </div>
-          <div class="topbar-actions">
-            <div class="status-pill" id="statusPill" role="status">
-              <span class="status-dot"></span>
-              <span id="statusPillLabel">Stopped</span>
-            </div>
-            <button
-              class="btn btn-ghost btn-square"
-              id="topRefreshBtn"
-              type="button"
-              title="Refresh network (available while the server is stopped)"
-              aria-label="Refresh network"
-            >
-              <svg class="icon"><use href="#i-refresh" /></svg>
-            </button>
-            <button class="btn btn-primary top-primary" id="topStartBtn" type="button">
-              <svg class="icon"><use href="#i-play" /></svg>
-              <span id="topStartLabel">Start server</span>
-            </button>
-          </div>
-        </header>
-
-        <main class="content" id="content">
-          <div class="error-banner" id="errorBanner" hidden>
-            <div class="error-icon"><svg class="icon"><use href="#i-warning" /></svg></div>
-            <div class="error-copy">
-              <strong>NEEDS ATTENTION</strong>
-              <span id="errorMessage"></span>
-            </div>
-            <button class="icon-btn" id="errorDismissBtn" type="button" title="Dismiss" aria-label="Dismiss error">
-              <svg class="icon icon-sm"><use href="#i-x" /></svg>
-            </button>
-          </div>
-
-          <!-- OVERVIEW ---------------------------------------------------->
-          <section class="view" data-view="overview" id="view-overview">
-            <div class="hero card" id="heroCard">
-              <div class="hero-main">
-                <div class="eyebrow" id="heroEyebrowWrap">
-                  <span class="eyebrow-dot"></span>
-                  <span id="heroEyebrow">SERVER STATUS</span>
-                </div>
-                <h2 id="heroTitle">Ready to share your music</h2>
-                <p id="heroText">
-                  Choose the folder that holds your music, then start MyMusicServer to show a pairing code for your phone.
-                </p>
-                <div class="hero-actions">
-                  <button class="btn btn-primary btn-lg" id="heroStartBtn" type="button">
-                    <svg class="icon"><use href="#i-play" /></svg>
-                    <span id="heroStartLabel">Start server</span>
-                  </button>
-                  <button class="btn btn-ghost btn-lg" id="heroRefreshBtn" type="button">
-                    <svg class="icon"><use href="#i-refresh" /></svg>
-                    <span>Refresh network</span>
-                  </button>
-                  <button class="btn btn-ghost btn-lg" id="heroPairBtn" type="button">
-                    <svg class="icon"><use href="#i-key" /></svg>
-                    <span>Pair phone</span>
-                    <svg class="icon icon-sm"><use href="#i-arrow-right" /></svg>
-                  </button>
-                </div>
-                <div class="hero-facts">
-                  <span class="chip">
-                    <svg class="icon icon-sm" id="heroModeIcon"><use href="#i-wifi" /></svg>
-                    <span id="heroMode">Home Wi-Fi</span>
-                  </span>
-                  <span class="chip">Port <b id="heroPort">8080</b></span>
-                  <span class="chip"><svg class="icon icon-sm"><use href="#i-library" /></svg><span id="heroSongs">0 songs</span></span>
-                </div>
-              </div>
-
-              <div class="hero-side">
-                <!-- Stopped quick start -->
-                <div class="hero-tile" id="heroTileStopped">
-                  <span class="tile-label">QUICK START</span>
-                  <ol class="quick-steps">
-                    <li id="qsFolder">
-                      <span class="qs-dot"></span>
-                      <div>
-                        <strong>Choose music folder</strong>
-                        <small id="qsFolderSub">No folder selected yet</small>
-                      </div>
-                    </li>
-                    <li id="qsStart">
-                      <span class="qs-dot"></span>
-                      <div>
-                        <strong>Start the server</strong>
-                        <small>Scans your folder and listens on your network</small>
-                      </div>
-                    </li>
-                    <li id="qsPair">
-                      <span class="qs-dot"></span>
-                      <div>
-                        <strong>Pair your phone</strong>
-                        <small>Scan the QR or enter the 6-digit code</small>
-                      </div>
-                    </li>
-                  </ol>
-                </div>
-
-                <!-- Reading for pairing -->
-                <div class="hero-tile hero-tile-pair" id="heroTilePair" hidden>
-                  <span class="tile-label">PAIRING CODE</span>
-                  <div class="hero-pair-row">
-                    <div class="qr-card qr-mini">
-                      <img class="qr-img" data-qr alt="Pairing QR code" />
-                    </div>
-                    <div class="hero-pair-copy">
-                      <div class="pair-code pair-code-sm" id="heroCode">000 000</div>
-                      <div class="pair-sub" id="heroPairSub">Scan or type this code in the MyMusicServer phone app.</div>
-                    </div>
-                  </div>
-                  <button class="link-btn" type="button" data-nav-link="pairing">
-                    Open pairing <svg class="icon icon-sm"><use href="#i-arrow-right" /></svg>
-                  </button>
-                </div>
-
-                <!-- No address to pair with -->
-                <div class="hero-tile" id="heroTileNoAddress" hidden>
-                  <span class="tile-label">PAIRING UNAVAILABLE</span>
-                  <p class="tile-warn" id="heroNoAddressText">
-                    No address is available for the selected connection mode.
-                  </p>
-                  <button class="link-btn" type="button" data-nav-link="pairing">
-                    Connection details <svg class="icon icon-sm"><use href="#i-arrow-right" /></svg>
-                  </button>
-                </div>
-
-                <!-- Paired phone -->
-                <div class="hero-tile hero-tile-device" id="heroTilePaired" hidden>
-                  <span class="tile-label">PAIRED PHONE</span>
-                  <div class="device-badge" id="heroDeviceBadge">P</div>
-                  <div class="device-name" id="heroDeviceName">Phone</div>
-                  <div class="pair-sub" id="heroDeviceSub">Paired and ready</div>
-                  <button class="link-btn" type="button" data-nav-link="pairing">
-                    Manage pairing <svg class="icon icon-sm"><use href="#i-arrow-right" /></svg>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div class="grid overview-grid">
-              <!-- Connection card -->
-              <section class="card card-pad">
-                <div class="card-head">
-                  <div>
-                    <div class="card-kicker">CONNECTION</div>
-                    <h3>How your phone connects</h3>
-                  </div>
-                  <span class="mini-badge" id="modeBadge">Home Wi-Fi</span>
-                </div>
-
-                <div class="mode-row">
-                  <button class="mode-btn" id="modeHome" type="button" data-mode="home_wifi">
-                    <span class="mode-icon"><svg class="icon"><use href="#i-wifi" /></svg></span>
-                    <span class="mode-copy">
-                      <strong id="modeHomeLabel">Home Wi-Fi</strong>
-                      <small>Same Wi-Fi network at home</small>
-                    </span>
-                    <span class="mode-check"><svg class="icon icon-sm"><use href="#i-check" /></svg></span>
-                  </button>
-                  <button class="mode-btn" id="modeAnywhere" type="button" data-mode="anywhere">
-                    <span class="mode-icon"><svg class="icon"><use href="#i-globe" /></svg></span>
-                    <span class="mode-copy">
-                      <strong id="modeAnywhereLabel">Anywhere (Tailscale)</strong>
-                      <small>From anywhere through Tailscale</small>
-                    </span>
-                    <span class="mode-check"><svg class="icon icon-sm"><use href="#i-check" /></svg></span>
-                  </button>
-                </div>
-
-                <div class="hint hint-amber" id="networkHint" hidden>
-                  <svg class="icon icon-sm"><use href="#i-warning" /></svg>
-                  <span id="networkHintText"></span>
-                  <button class="link-btn" type="button" data-nav-link="tailscale">Open Tailscale</button>
-                </div>
-
-                <div class="address-block">
-                  <span class="field-label">SERVER ADDRESS</span>
-                  <div class="address-row" id="addressRow">
-                    <code id="serverUrl">Not available yet</code>
-                    <button class="icon-btn" id="copyUrlBtn" type="button" title="Copy server address" aria-label="Copy server address">
-                      <svg class="icon icon-sm"><use href="#i-copy" /></svg>
-                    </button>
-                  </div>
-                  <div class="hint hint-amber" id="addressHint" hidden>
-                    <svg class="icon icon-sm"><use href="#i-warning" /></svg>
-                    <span id="addressHintText"></span>
-                  </div>
-                </div>
-
-                <div class="listen-line" id="listenLine">
-                  <span class="pulse-dot" id="listenDot"></span>
-                  <span id="listenText"></span>
-                </div>
-              </section>
-
-              <!-- Library summary card -->
-              <section class="card card-pad">
-                <div class="card-head">
-                  <div>
-                    <div class="card-kicker">LIBRARY</div>
-                    <h3>Your music</h3>
-                  </div>
-                  <span class="mini-badge" id="scanBadge" hidden>
-                    <span class="spinner"></span> Scanning
-                  </span>
-                </div>
-
-                <div class="stat-pair">
-                  <div class="stat">
-                    <span class="stat-value" id="ovSongs">0</span>
-                    <span class="stat-label">Songs found</span>
-                  </div>
-                  <div class="stat">
-                    <span class="stat-value" id="ovSkipped">0</span>
-                    <span class="stat-label">Files skipped</span>
-                  </div>
-                </div>
-
-                <div class="folder-line">
-                  <svg class="icon icon-sm"><use href="#i-folder" /></svg>
-                  <span class="folder-path" id="ovFolder">No folder chosen yet</span>
-                </div>
-
-                <div class="btn-row">
-                  <button class="btn btn-ghost" id="ovChooseBtn" type="button">
-                    <svg class="icon"><use href="#i-folder" /></svg>
-                    <span>Choose folder</span>
-                  </button>
-                  <button class="btn btn-ghost" id="ovRescanBtn" type="button">
-                    <svg class="icon"><use href="#i-refresh" /></svg>
-                    <span>Rescan</span>
-                  </button>
-                </div>
-              </section>
-            </div>
-
-            <!-- Setup checklist -->
-            <section class="card card-pad">
-              <div class="card-head">
-                <div>
-                  <div class="card-kicker">GET STARTED</div>
-                  <h3>Setup checklist</h3>
-                </div>
-                <span class="check-progress" id="checkProgress">0 of 3 done</span>
-              </div>
-              <div class="checklist">
-                <button class="check-item" id="checkFolder" type="button">
-                  <span class="check-mark"><svg class="icon icon-sm"><use href="#i-check" /></svg></span>
-                  <span class="check-copy">
-                    <strong>Choose your music folder</strong>
-                    <small id="checkFolderSub">Pick the top folder of your music collection</small>
-                  </span>
-                  <span class="check-action" id="checkFolderAction">Choose</span>
-                </button>
-                <button class="check-item" id="checkStart" type="button">
-                  <span class="check-mark"><svg class="icon icon-sm"><use href="#i-check" /></svg></span>
-                  <span class="check-copy">
-                    <strong>Start the server</strong>
-                    <small id="checkStartSub">Scans the folder and starts listening</small>
-                  </span>
-                  <span class="check-action" id="checkStartAction">Start</span>
-                </button>
-                <button class="check-item" id="checkPair" type="button">
-                  <span class="check-mark"><svg class="icon icon-sm"><use href="#i-check" /></svg></span>
-                  <span class="check-copy">
-                    <strong>Pair your phone</strong>
-                    <small id="checkPairSub">Use the pairing code or scan the QR code</small>
-                  </span>
-                  <span class="check-action" id="checkPairAction">Open</span>
-                </button>
-              </div>
-            </section>
-
-            <p class="footnote">
-              Settings and pairing are kept in <code id="ovStoragePath">%APPDATA%\MyMusicServer</code>. Your music files are only ever read, never changed.
-            </p>
-          </section>
-
-          <!-- PAIRING ----------------------------------------------------->
-          <section class="view" data-view="pairing" id="view-pairing" hidden>
-            <div class="empty card" id="pairNotRunning">
-              <div class="empty-art"><svg class="icon"><use href="#i-key" /></svg></div>
-              <h2>Start the server to pair your phone</h2>
-              <p>
-                A 6-digit pairing code and QR code appear here once MyMusicServer is running and listening on your
-                network.
-              </p>
-              <div class="btn-row center">
-                <button class="btn btn-primary" id="pairStartBtn" type="button">
-                  <svg class="icon"><use href="#i-play" /></svg>
-                  <span>Start server</span>
-                </button>
-                <button class="btn btn-ghost" id="pairChooseBtn" type="button">
-                  <svg class="icon"><use href="#i-folder" /></svg>
-                  <span>Choose folder</span>
-                </button>
-              </div>
-            </div>
-
-            <div id="pairWaiting" hidden>
-              <div class="pair-grid card">
-                <div class="pair-code-col">
-                  <div class="card-kicker">PAIRING CODE</div>
-                  <div class="pair-code-row">
-                    <div class="pair-code" id="pairCode">000 000</div>
-                    <button class="icon-btn icon-btn-lg" id="copyCodeBtn" type="button" title="Copy pairing code" aria-label="Copy pairing code">
-                      <svg class="icon"><use href="#i-copy" /></svg>
-                    </button>
-                  </div>
-                  <p class="pair-desc" id="pairDesc">
-                    Enter this code in the MyMusicServer app on your phone, or scan the QR code with the app.
-                  </p>
-
-                  <div class="lockout-box" id="lockoutBox" hidden>
-                    <div class="lockout-head">
-                      <span class="lockout-title">
-                        <svg class="icon icon-sm"><use href="#i-warning" /></svg>
-                        <strong>Too many wrong codes</strong>
-                      </span>
-                      <span class="lockout-time" id="lockoutSeconds">60 s</span>
-                    </div>
-                    <p>Pairing is paused. A fresh code was created for when the pause ends.</p>
-                    <div class="lockout-bar"><span id="lockoutBar"></span></div>
-                  </div>
-
-                  <div class="pair-meta">
-                    <div class="meta-row">
-                      <span class="field-label">ADDRESS</span>
-                      <div class="meta-value-row">
-                        <code id="pairAddress">—</code>
-                        <button class="icon-btn" id="copyAddressBtn" type="button" title="Copy address" aria-label="Copy address">
-                          <svg class="icon icon-sm"><use href="#i-copy" /></svg>
-                        </button>
-                      </div>
-                    </div>
-                    <div class="meta-row">
-                      <span class="field-label">PAIRING LINK</span>
-                      <div class="meta-value-row">
-                        <code id="pairUri" class="wrap-code">—</code>
-                        <button class="icon-btn" id="copyUriBtn" type="button" title="Copy pairing link" aria-label="Copy pairing link">
-                          <svg class="icon icon-sm"><use href="#i-copy" /></svg>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <ol class="pair-steps">
-                    <li><span>1</span>Open MyMusicServer on your phone</li>
-                    <li><span>2</span>Choose Pair with code or Scan QR</li>
-                    <li><span>3</span>Keep the phone on the same network as this laptop</li>
-                  </ol>
-                </div>
-
-                <div class="pair-qr-col">
-                  <div class="qr-spotlight" id="pairQrSpotlight">
-                    <div class="qr-glow"></div>
-                    <div class="qr-card qr-big">
-                      <img class="qr-img" data-qr alt="Pairing QR code" />
-                    </div>
-                  </div>
-                  <div class="qr-unavailable" id="pairQrUnavailable" hidden>
-                    <svg class="icon"><use href="#i-warning" /></svg>
-                    <strong>No address available</strong>
-                    <span id="pairQrUnavailableText">Connect to Wi-Fi or Tailscale, then refresh the network.</span>
-                  </div>
-                  <div class="qr-caption">
-                    <svg class="icon icon-sm"><use href="#i-scan" /></svg>
-                    <span>Scan with the phone app</span>
-                  </div>
-                  <div class="qr-mode" id="pairModeLabel">Home Wi-Fi</div>
-                  <button class="link-btn" type="button" data-nav-link="overview">
-                    Connection settings <svg class="icon icon-sm"><use href="#i-arrow-right" /></svg>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div class="paired-card card" id="pairPaired" hidden>
-              <div class="paired-ring"><svg class="icon"><use href="#i-check" /></svg></div>
-              <div class="card-kicker">PHONE PAIRED</div>
-              <h2 id="pairedDeviceName">Phone</h2>
-              <p class="paired-desc">
-                This phone can browse and stream your library. Other phones are refused while it stays paired.
-              </p>
-              <div class="paired-status" id="pairedStatus">
-                <span class="status-dot"></span>
-                <span id="pairedStatusText">Ready to stream</span>
-              </div>
-
-              <div class="danger-zone">
-                <div class="danger-copy">
-                  <strong>Remove this phone</strong>
-                  <span>Signs it out immediately, stops its streams, and creates a new pairing code.</span>
-                </div>
-                <button class="btn btn-danger" id="removePhoneBtn" type="button">
-                  <svg class="icon"><use href="#i-trash" /></svg>
-                  <span>Remove phone</span>
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <!-- LIBRARY ----------------------------------------------------->
-          <section class="view" data-view="library" id="view-library" hidden>
-            <div class="grid library-stats">
-              <div class="card card-pad stat-card">
-                <div class="stat-icon"><svg class="icon"><use href="#i-library" /></svg></div>
-                <div>
-                  <div class="stat-value" id="libSongs">0</div>
-                  <div class="stat-label">Songs found</div>
-                </div>
-              </div>
-              <div class="card card-pad stat-card">
-                <div class="stat-icon stat-icon-warn" id="libSkippedIcon"><svg class="icon"><use href="#i-warning" /></svg></div>
-                <div>
-                  <div class="stat-value" id="libSkipped">0</div>
-                  <div class="stat-label">Files skipped</div>
-                </div>
-              </div>
-            </div>
-
-            <section class="card card-pad">
-              <div class="card-head">
-                <div>
-                  <div class="card-kicker">MUSIC FOLDER</div>
-                  <h3>Where your music lives</h3>
-                </div>
-                <span class="mini-badge" id="libScanBadge" hidden>
-                  <span class="spinner"></span> Scanning...
-                </span>
-              </div>
-
-              <div class="path-well">
-                <svg class="icon"><use href="#i-folder" /></svg>
-                <code id="libFolder">No folder chosen yet</code>
-                <button class="icon-btn" id="copyFolderBtn" type="button" title="Copy folder path" aria-label="Copy folder path">
-                  <svg class="icon icon-sm"><use href="#i-copy" /></svg>
-                </button>
-              </div>
-              <p class="muted-note">
-                Scans <code>.mp3</code> and <code>.m4a</code> files in every subfolder. Music files are never moved,
-                edited, or deleted.
-              </p>
-
-              <div class="btn-row">
-                <button class="btn btn-primary" id="libChooseBtn" type="button">
-                  <svg class="icon"><use href="#i-folder" /></svg>
-                  <span>Choose folder</span>
-                </button>
-                <button class="btn btn-ghost" id="libRescanBtn" type="button">
-                  <svg class="icon"><use href="#i-refresh" /></svg>
-                  <span id="libRescanLabel">Rescan library</span>
-                </button>
-              </div>
-              <div class="hint hint-info" id="libRunningHint">
-                <svg class="icon icon-sm"><use href="#i-info" /></svg>
-                <span>Stop the server before choosing a different folder. Rescan works while the server keeps running.</span>
-              </div>
-            </section>
-
-            <section class="card card-pad info-grid">
-              <div class="info-cell">
-                <div class="info-icon"><svg class="icon"><use href="#i-library" /></svg></div>
-                <strong>Formats</strong>
-                <span>MP3 and M4A files are discovered in every subfolder, with tags and embedded cover art.</span>
-              </div>
-              <div class="info-cell">
-                <div class="info-icon"><svg class="icon"><use href="#i-shield" /></svg></div>
-                <strong>Read-only by design</strong>
-                <span>Your music files are only ever read. Nothing is moved, renamed, edited, or deleted.</span>
-              </div>
-              <div class="info-cell">
-                <div class="info-icon"><svg class="icon"><use href="#i-refresh" /></svg></div>
-                <strong>Rescan anytime</strong>
-                <span>Pick up songs that were added or removed since the last scan without restarting.</span>
-              </div>
-            </section>
-          </section>
-
-          <!-- TAILSCALE --------------------------------------------------->
-          <section class="view" data-view="tailscale" id="view-tailscale" hidden>
-            <section class="card card-pad">
-              <div class="ts-head">
-                <div class="ts-title-wrap">
-                  <div class="brand-mark brand-mark-sm"><svg class="logo-icon"><use href="#i-globe" /></svg></div>
-                  <div>
-                    <div class="card-kicker">BUILT-IN TAILSCALE</div>
-                    <h3>Your private path from anywhere</h3>
-                  </div>
-                </div>
-                <button class="switch" id="tsSwitch" type="button" role="switch" aria-checked="false" aria-label="Turn built-in Tailscale on or off">
-                  <span class="switch-thumb"></span>
-                </button>
-              </div>
-              <p class="muted-note">
-                Reach this laptop through Tailscale without installing the Tailscale app or running it as a Windows
-                service. Turn it on and sign in with the same Tailscale account as your phone. Home Wi-Fi keeps working
-                as before.
-              </p>
-
-              <div class="ts-status-grid">
-                <div class="ts-status-box">
-                  <span class="field-label">TAILSCALE STATUS</span>
-                  <div class="ts-status-line">
-                    <span class="status-dot" id="tsStatusDot"></span>
-                    <strong id="tsStatusText">Off</strong>
-                  </div>
-                </div>
-                <div class="ts-status-box">
-                  <span class="field-label">SIGN-IN</span>
-                  <div class="ts-status-line">
-                    <span class="status-dot" id="tsAuthDot"></span>
-                    <span id="tsAuthText">Not signed in</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="auth-url-box" id="tsAuthBox" hidden>
-                <div class="auth-url-copy">
-                  <strong>Finish signing in with Tailscale in your browser</strong>
-                  <span>If the page did not open, open or copy this link:</span>
-                </div>
-                <code id="tsAuthUrl"></code>
-                <div class="btn-row">
-                  <button class="btn btn-ghost btn-sm" id="tsOpenUrlBtn" type="button">
-                    <svg class="icon icon-sm"><use href="#i-external" /></svg>
-                    <span>Open link</span>
-                  </button>
-                  <button class="btn btn-ghost btn-sm" id="tsCopyUrlBtn" type="button">
-                    <svg class="icon icon-sm"><use href="#i-copy" /></svg>
-                    <span>Copy link</span>
-                  </button>
-                </div>
-              </div>
-
-              <div class="ts-errors" id="tsErrors" hidden></div>
-
-              <div class="btn-row">
-                <button class="btn btn-primary" id="tsSignInBtn" type="button">
-                  <svg class="icon"><use href="#i-key" /></svg>
-                  <span>Sign in</span>
-                </button>
-                <button class="btn btn-ghost" id="tsSignOutBtn" type="button">Sign out</button>
-                <button class="btn btn-ghost" id="tsToggleBtn" type="button">Turn on</button>
-              </div>
-
-              <p class="muted-note small">
-                Built-in Tailscale keeps this computer signed in across restarts until you press Sign out. Signing out
-                forgets the node identity on this computer and turns the switch off.
-              </p>
-            </section>
-
-            <section class="card card-pad">
-              <div class="card-kicker">HOW IT WORKS</div>
-              <ol class="how-steps">
-                <li>
-                  <span class="how-num">1</span>
-                  <div><strong>Turn it on and sign in</strong><small>Use the same Tailscale account as the phone, and approve this computer if Tailscale asks.</small></div>
-                </li>
-                <li>
-                  <span class="how-num">2</span>
-                  <div><strong>Choose Anywhere (Tailscale)</strong><small>On the Overview, select Anywhere (Tailscale) and refresh the network if needed. Home Wi-Fi stays available too.</small></div>
-                </li>
-                <li>
-                  <span class="how-num">3</span>
-                  <div><strong>Start and pair</strong><small>Start the server, then scan the QR or enter the code from a phone that is also on Tailscale.</small></div>
-                </li>
-              </ol>
-            </section>
-          </section>
-
-          <!-- SETTINGS ---------------------------------------------------->
-          <section class="view" data-view="settings" id="view-settings" hidden>
-            <section class="card card-pad">
-              <div class="card-head">
-                <div>
-                  <div class="card-kicker">CONNECTION</div>
-                  <h3>Server port</h3>
-                </div>
-                <span class="mini-badge" id="portBadge">8080</span>
-              </div>
-              <p class="muted-note">Default 8080. Change it only while the server is stopped.</p>
-              <div class="port-row">
-                <div class="input-wrap">
-                  <label class="field-label" for="portInput">PORT</label>
-                  <input class="text-input" id="portInput" type="number" min="1" max="65535" step="1" inputmode="numeric" autocomplete="off" />
-                </div>
-                <button class="btn btn-primary" id="savePortBtn" type="button" disabled>
-                  <svg class="icon"><use href="#i-check" /></svg>
-                  <span>Save port</span>
-                </button>
-              </div>
-              <div class="inline-error" id="portError" hidden></div>
-              <div class="hint hint-info" id="portRunningHint" hidden>
-                <svg class="icon icon-sm"><use href="#i-info" /></svg>
-                <span>Stop the server to change the port.</span>
-              </div>
-            </section>
-
-            <section class="card card-pad">
-              <div class="card-kicker">STORAGE &amp; PRIVACY</div>
-              <div class="storage-list">
-                <div class="storage-row">
-                  <span>Settings &amp; pairing</span>
-                  <code id="storageSettings">—</code>
-                </div>
-                <div class="storage-row">
-                  <span>Tailscale identity</span>
-                  <code id="storageTailscale">—</code>
-                </div>
-                <div class="storage-row">
-                  <span>Tailscale helper</span>
-                  <code id="storageHelper">—</code>
-                </div>
-              </div>
-              <p class="muted-note">
-                Settings are written atomically; only a SHA-256 hash of the phone's key is stored, never the key
-                itself. Your music files are only ever read, never changed.
-              </p>
-            </section>
-
-            <section class="card card-pad about-card">
-              <div class="brand-mark brand-mark-lg"><svg class="logo-icon"><use href="#i-logo" /></svg></div>
-              <div>
-                <div class="about-name">MyMusicServer</div>
-                <div class="about-meta">Version <span id="aboutVersion">—</span> &middot; Windows desktop server &middot; Rust engine + HTML/CSS/JS interface</div>
-              </div>
-            </section>
-          </section>
-        </main>
+  <main class="content" id="content">
+    <div class="error-banner" id="errorBanner" hidden>
+      <span class="error-icon"><svg viewBox="0 0 24 24"><path d="M12 4 2.9 19.2h18.2L12 4Z"/><path d="M12 9.8v4.4M12 16.9v.2"/></svg></span>
+      <div class="error-copy">
+        <strong>Needs attention</strong>
+        <span id="errorMessage"></span>
       </div>
+      <button class="icon-button" id="errorDismissBtn" type="button" title="Dismiss" aria-label="Dismiss error">
+        <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
     </div>
 
-    <!-- Remove-phone confirmation -->
-    <div class="modal-scrim" id="confirmRemove" hidden role="dialog" aria-modal="true" aria-labelledby="confirmRemoveTitle">
-      <div class="modal card">
-        <div class="modal-icon"><svg class="icon"><use href="#i-trash" /></svg></div>
-        <h3 id="confirmRemoveTitle">Remove this phone?</h3>
-        <p>
-          <strong id="confirmRemoveName">Phone</strong> will be signed out immediately, its active streams will stop,
-          and a new pairing code will be created.
-        </p>
-        <div class="modal-actions">
-          <button class="btn btn-ghost" id="confirmCancelBtn" type="button">Cancel</button>
-          <button class="btn btn-danger" id="confirmRemoveBtn" type="button">Remove phone</button>
+    <!-- SERVER RUNNING · QR at the top, phone below ---------------------->
+    <section class="stack" id="pairView" hidden>
+      <div class="card pair-card">
+        <div class="pair-head">
+          <span class="eyebrow" id="pairEyebrow">PAIR YOUR PHONE</span>
+          <span class="badge" id="pairModeBadge">Tailscale</span>
+        </div>
+
+        <div class="scan-state" id="scanState" hidden>
+          <span class="spinner"></span>
+          <span>Scanning your music…</span>
+        </div>
+
+        <div class="qr-wrap" id="qrWrap">
+          <div class="qr-card">
+            <img alt="Pairing QR code" class="qr-img" data-qr/>
+          </div>
+        </div>
+
+        <div class="qr-unavailable" id="qrUnavailable" hidden>
+          <svg viewBox="0 0 24 24"><path d="M12 4 2.9 19.2h18.2L12 4Z"/><path d="M12 9.8v4.4M12 16.9v.2"/></svg>
+          <strong>Pairing unavailable</strong>
+          <span id="qrUnavailableText">No address is available yet. Turn on Tailscale and sign in, then press Refresh network.</span>
+        </div>
+
+        <div class="pair-code-row" id="pairCodeRow">
+          <div class="pair-code" id="pairCode">000 000</div>
+          <button class="icon-button" id="copyCodeBtn" type="button" title="Copy pairing code" aria-label="Copy pairing code">
+            <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2H6.5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>
+          </button>
+        </div>
+        <p class="pair-desc" id="pairDesc">Scan the QR code with the MyMusicServer phone app, or type this 6-digit code.</p>
+
+        <div class="lockout-box" id="lockoutBox" hidden>
+          <div class="lockout-head">
+            <strong>Too many wrong codes</strong>
+            <span class="lockout-time" id="lockoutSeconds">60 s</span>
+          </div>
+          <div class="lockout-bar"><span id="lockoutBar"></span></div>
         </div>
       </div>
-    </div>
 
-    <div class="toasts" id="toasts" aria-live="polite"></div>
-    <script src="/app.js"></script>
-  </body>
+      <div class="card phone-card" id="pairPhoneCard">
+        <span class="phone-ic"><svg viewBox="0 0 24 24"><rect x="6.5" y="2.8" width="11" height="18.4" rx="3"/><path d="M10.5 18.2h3"/></svg></span>
+        <div class="phone-copy">
+          <span class="label">PHONE</span>
+          <strong id="pairPhoneName">Phone not connected</strong>
+          <small id="pairPhoneSub">Waiting for your phone to pair…</small>
+        </div>
+        <span class="status-dot" id="pairPhoneDot"></span>
+      </div>
+    </section>
+
+    <!-- PAIRED · home ---------------------------------------------------->
+    <section class="stack" id="homeView" hidden>
+      <div class="card phone-card home-phone">
+        <span class="avatar" id="homeAvatar">P</span>
+        <div class="phone-copy">
+          <span class="label">CONNECTED PHONE</span>
+          <strong id="homeDeviceName">Phone</strong>
+          <small class="inline-status"><span class="status-dot tone-green" id="homeDeviceDot"></span><span id="homeDeviceSub">Connected</span></small>
+        </div>
+        <button class="icon-button danger" id="homeRemoveBtn" type="button" title="Remove phone" aria-label="Remove phone">
+          <svg viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.8h5V7m-7.5 0 .8 11.8a2 2 0 0 0 2 1.9h4.4a2 2 0 0 0 2-1.9L17 7M10 11v5.5M14 11v5.5"/></svg>
+        </button>
+      </div>
+
+      <div class="card songs-card">
+        <div class="songs-head">
+          <div>
+            <span class="label">SONGS FOUND</span>
+            <div class="songs-count" id="homeSongCount">0</div>
+            <div class="songs-sub" id="homeSongLabel">songs found in your folder</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="homeRescanBtn" type="button">
+            <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.1"/><path d="M20 4.5V11h-6.3"/></svg>
+            <span id="homeRescanLabel">Rescan</span>
+          </button>
+        </div>
+        <div class="folder-line">
+          <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z"/></svg>
+          <span class="folder-path" id="homeFolder">No folder chosen yet</span>
+        </div>
+        <div class="hint" id="homeSkipped" hidden></div>
+      </div>
+
+      <button class="btn btn-ghost btn-lg btn-block" id="homeStopBtn" type="button">
+        <svg viewBox="0 0 24 24"><use href="#i-stop"/></svg>
+        <span>Stop server</span>
+      </button>
+    </section>
+
+    <!-- SETUP (stopped) · stays below the QR while the server runs ------->
+    <section class="stack" id="setupView">
+      <!-- 1 · Music folder -->
+      <div class="card section">
+        <div class="section-head">
+          <span class="label">MUSIC FOLDER</span>
+          <span class="mini" id="folderCount"></span>
+        </div>
+        <div class="folder-line">
+          <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z"/></svg>
+          <span class="folder-path is-empty" id="folderPath">No folder selected yet</span>
+        </div>
+        <button class="btn btn-primary btn-block" id="chooseFolderBtn" type="button">
+          <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z"/></svg>
+          <span id="chooseFolderLabel">Choose a music folder</span>
+        </button>
+      </div>
+
+      <!-- 2 · Tailscale -->
+      <div class="card section" id="tailscaleCard">
+        <div class="section-head">
+          <span class="label">REMOTE · TAILSCALE</span>
+          <button class="switch" id="tsSwitch" type="button" role="switch" aria-checked="false" aria-label="Turn Tailscale on or off">
+            <span class="switch-thumb"></span>
+          </button>
+        </div>
+        <div class="ts-statuses">
+          <div class="ts-line">
+            <span class="status-dot" id="tsStatusDot"></span>
+            <strong id="tsStatusText">Off</strong>
+          </div>
+          <div class="ts-line sub">
+            <span class="status-dot" id="tsAuthDot"></span>
+            <span id="tsAuthText">Not signed in</span>
+          </div>
+        </div>
+        <div class="ts-errors" id="tsErrors" hidden></div>
+        <div class="auth-box" id="tsAuthBox" hidden>
+          <code id="tsAuthUrl"></code>
+          <div class="btn-row">
+            <button class="btn btn-ghost btn-sm" id="tsOpenUrlBtn" type="button">
+              <svg viewBox="0 0 24 24"><path d="M13.5 5H5.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-8"/><path d="M14.5 4.5h5v5M19.5 4.5 11 13"/></svg>
+              <span>Open link</span>
+            </button>
+            <button class="btn btn-ghost btn-sm" id="tsCopyUrlBtn" type="button">
+              <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2H6.5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>
+              <span>Copy link</span>
+            </button>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-ghost btn-sm" id="tsSignInBtn" type="button">
+            <svg viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="M11 12.5 19.5 4m-3 3 2.6 2.6M14.8 8.7l2 2"/></svg>
+            <span>Sign in</span>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="tsSignOutBtn" type="button">
+            <span>Sign out</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 3 · Connections (Anywhere only) -->
+      <div class="card section" id="connectionCard">
+        <div class="section-head">
+          <span class="label">CONNECTIONS</span>
+        </div>
+        <button class="mode-btn" id="modeAnywhere" type="button" aria-pressed="false">
+          <span class="mode-ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.5 12h17M12 3c2.6 2.6 3.9 5.6 3.9 9s-1.3 6.4-3.9 9c-2.6-2.6-3.9-5.6-3.9-9S9.4 5.6 12 3Z"/></svg></span>
+          <span class="mode-copy">
+            <strong id="modeAnywhereLabel">Anywhere (Tailscale)</strong>
+            <small>Connect from anywhere through Tailscale</small>
+          </span>
+          <span class="mode-check"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span>
+        </button>
+        <div class="hint" id="connectionHint" hidden></div>
+        <div class="address-block">
+          <span class="label">SERVER ADDRESS</span>
+          <div class="address-row is-empty" id="addressRow">
+            <code id="serverUrl">Not available yet</code>
+            <button class="icon-button small" id="copyUrlBtn" type="button" title="Copy server address" aria-label="Copy server address">
+              <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2H6.5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="listen-line" id="listenLine">
+          <span class="pulse-dot" id="listenDot"></span>
+          <span id="listenText"></span>
+        </div>
+      </div>
+
+      <!-- 4 · Port -->
+      <div class="card section" id="portCard">
+        <div class="section-head">
+          <label class="label" for="portInput">PORT</label>
+          <span class="mini" id="portMini">8080</span>
+        </div>
+        <div class="port-row">
+          <input aria-label="Server port" autocomplete="off" class="text-input" id="portInput" inputmode="numeric" max="65535" min="1" step="1" type="number" value="8080"/>
+          <button class="btn btn-ghost" id="savePortBtn" type="button" disabled><span>Save</span></button>
+        </div>
+        <div class="inline-error" id="portError" hidden></div>
+        <div class="hint" id="portRunningHint" hidden>Stop the server to change the port.</div>
+      </div>
+
+      <!-- 5 · Start / Refresh -->
+      <div class="action-row">
+        <button class="btn btn-primary btn-lg" id="startBtn" type="button">
+          <svg viewBox="0 0 24 24"><use href="#i-play"/></svg>
+          <span id="startLabel">Start server</span>
+        </button>
+        <button class="btn btn-ghost btn-lg" id="refreshBtn" type="button">
+          <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.1"/><path d="M20 4.5V11h-6.3"/></svg>
+          <span>Refresh network</span>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <div aria-live="polite" class="toasts" id="toasts"></div>
+</div>
+
+<!-- Remove-phone confirmation -->
+<div aria-labelledby="confirmRemoveTitle" aria-modal="true" class="modal-scrim" hidden id="confirmRemove" role="dialog">
+  <div class="modal card">
+    <div class="modal-icon"><svg viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.8h5V7m-7.5 0 .8 11.8a2 2 0 0 0 2 1.9h4.4a2 2 0 0 0 2-1.9L17 7M10 11v5.5M14 11v5.5"/></svg></div>
+    <h3 id="confirmRemoveTitle">Remove this phone?</h3>
+    <p><strong id="confirmRemoveName">Phone</strong> will be signed out immediately, its active streams will stop, and a new pairing code will be created.</p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="confirmCancelBtn" type="button">Cancel</button>
+      <button class="btn btn-danger" id="confirmRemoveBtn" type="button">Remove phone</button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
 </html>
