@@ -55,41 +55,41 @@
     <section class="stack" id="pairView" hidden>
       <div class="card pair-card">
         <div class="pair-head">
-          <span class="eyebrow" id="pairEyebrow">PAIR YOUR PHONE</span>
-          <span class="badge" id="pairModeBadge">Tailscale</span>
+          <span class="eyebrow" data-pair="eyebrow" data-pair-idle="PAIR YOUR PHONE" id="pairEyebrow">PAIR YOUR PHONE</span>
+          <span class="badge" data-pair="modeBadge" id="pairModeBadge">Tailscale</span>
         </div>
 
-        <div class="scan-state" id="scanState" hidden>
+        <div class="scan-state" data-pair="scan" id="scanState" hidden>
           <span class="spinner"></span>
           <span>Scanning your music…</span>
         </div>
 
-        <div class="qr-wrap" id="qrWrap">
+        <div class="qr-wrap" data-pair="qrWrap" id="qrWrap">
           <div class="qr-card">
             <img alt="Pairing QR code" class="qr-img" data-qr/>
           </div>
         </div>
 
-        <div class="qr-unavailable" id="qrUnavailable" hidden>
+        <div class="qr-unavailable" data-pair="qrUnavailable" id="qrUnavailable" hidden>
           <svg viewBox="0 0 24 24"><path d="M12 4 2.9 19.2h18.2L12 4Z"/><path d="M12 9.8v4.4M12 16.9v.2"/></svg>
           <strong>Pairing unavailable</strong>
-          <span id="qrUnavailableText">No address is available yet. Turn on Tailscale and sign in, then press Refresh network.</span>
+          <span data-pair="qrUnavailableText" id="qrUnavailableText">No address is available yet. Turn on Tailscale and sign in, then press Refresh network.</span>
         </div>
 
         <div class="pair-code-row" id="pairCodeRow">
-          <div class="pair-code" id="pairCode">000 000</div>
-          <button class="icon-button" id="copyCodeBtn" type="button" title="Copy pairing code" aria-label="Copy pairing code">
+          <div class="pair-code" data-pair="code" id="pairCode">000 000</div>
+          <button class="icon-button" data-pair="copy" id="copyCodeBtn" type="button" title="Copy pairing code" aria-label="Copy pairing code">
             <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2H6.5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>
           </button>
         </div>
-        <p class="pair-desc" id="pairDesc">Scan the QR code with the MyMusicServer phone app, or type this 6-digit code.</p>
+        <p class="pair-desc" data-pair="desc" id="pairDesc">Scan the QR code with the MyMusicServer phone app, or type this 6-digit code.</p>
 
-        <div class="lockout-box" id="lockoutBox" hidden>
+        <div class="lockout-box" data-pair="lockoutBox" id="lockoutBox" hidden>
           <div class="lockout-head">
             <strong>Too many wrong codes</strong>
-            <span class="lockout-time" id="lockoutSeconds">60 s</span>
+            <span class="lockout-time" data-pair="lockoutSeconds" id="lockoutSeconds">60 s</span>
           </div>
-          <div class="lockout-bar"><span id="lockoutBar"></span></div>
+          <div class="lockout-bar"><span data-pair="lockoutBar" id="lockoutBar"></span></div>
         </div>
       </div>
 
@@ -106,6 +106,57 @@
 
     <!-- PAIRED · home ---------------------------------------------------->
     <section class="stack" id="homeView" hidden>
+      <div class="home-top">
+        <div class="home-top-copy">
+          <span class="label">PAIRED PHONES</span>
+          <span class="mini" id="homePhoneSlots">1 of 2 connected</span>
+        </div>
+        <button class="icon-button home-add-btn" id="homeAddPhoneBtn" type="button" title="Add another phone" aria-label="Add another phone" aria-expanded="false" aria-controls="homePairPanel">
+          <svg class="icon-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></svg>
+          <svg class="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+
+      <div class="card pair-card home-pair-card" id="homePairPanel" hidden>
+        <div class="pair-head">
+          <span class="eyebrow" data-pair="eyebrow" data-pair-idle="ADD A PHONE">ADD A PHONE</span>
+          <span class="badge" data-pair="modeBadge">Tailscale</span>
+        </div>
+
+        <div class="scan-state" data-pair="scan" hidden>
+          <span class="spinner"></span>
+          <span>Scanning your music…</span>
+        </div>
+
+        <div class="qr-wrap" data-pair="qrWrap">
+          <div class="qr-card">
+            <img alt="Pairing QR code" class="qr-img" data-qr/>
+          </div>
+        </div>
+
+        <div class="qr-unavailable" data-pair="qrUnavailable" hidden>
+          <svg viewBox="0 0 24 24"><path d="M12 4 2.9 19.2h18.2L12 4Z"/><path d="M12 9.8v4.4M12 16.9v.2"/></svg>
+          <strong>Pairing unavailable</strong>
+          <span data-pair="qrUnavailableText">No address is available yet. Turn on Tailscale and sign in, then press Refresh network.</span>
+        </div>
+
+        <div class="pair-code-row">
+          <div class="pair-code" data-pair="code">000 000</div>
+          <button class="icon-button" data-pair="copy" type="button" title="Copy pairing code" aria-label="Copy pairing code">
+            <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2H6.5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>
+          </button>
+        </div>
+        <p class="pair-desc" data-pair="desc">Scan the QR code with the MyMusicServer phone app, or type this 6-digit code.</p>
+
+        <div class="lockout-box" data-pair="lockoutBox" hidden>
+          <div class="lockout-head">
+            <strong>Too many wrong codes</strong>
+            <span class="lockout-time" data-pair="lockoutSeconds">60 s</span>
+          </div>
+          <div class="lockout-bar"><span data-pair="lockoutBar"></span></div>
+        </div>
+      </div>
+
       <div class="phone-list" id="homePhones"></div>
 
       <div class="card songs-card">
@@ -340,7 +391,7 @@
     <div class="modal-icon update-tone"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v8m0 0 3-3m-3 3-3-3M7.5 19.5h9"/></svg></div>
     <span class="update-kicker" id="updatePromptKicker">Update available</span>
     <h3 id="updatePromptTitle">A new MyMusicServer is ready</h3>
-    <p><strong id="updatePromptVersion">v0.4.0</strong></p>
+    <p><strong id="updatePromptVersion">v0.5.0</strong></p>
     <p id="updatePromptDetail">Download it now and keep using MyMusicServer while it downloads. You can also get it later from Settings.</p>
     <span class="update-current" id="updatePromptCurrent"></span>
     <div class="modal-actions">

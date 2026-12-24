@@ -889,6 +889,49 @@ svg {
 }
 
 /* Home ----------------------------------------------------------------- */
+.home-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 1px 3px 0;
+}
+
+.home-top-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.home-add-btn {
+  width: 28px;
+  height: 28px;
+  border-color: var(--line);
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.home-add-btn:hover:not(:disabled) {
+  background: var(--on);
+}
+
+.home-add-btn .icon-close {
+  display: none;
+}
+
+.home-add-btn.is-active .icon-plus {
+  display: none;
+}
+
+.home-add-btn.is-active .icon-close {
+  display: block;
+}
+
+.home-pair-card .qr-card {
+  width: 150px;
+}
+
 .songs-head {
   display: flex;
   align-items: flex-start;

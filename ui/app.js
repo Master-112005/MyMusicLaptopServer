@@ -10,6 +10,7 @@
   const TOKEN = new URLSearchParams(location.search).get('token') || '';
   const TOKEN_HEADER = 'x-mymusicserver-token';
   const POLL_MS = 350;
+  const MAX_PAIRED_DEVICES = 2;
   const DEFAULT_PAIR_DESC =
     'Scan the QR code with the MyMusicServer phone app, or type this 6-digit code.';
   const DEFAULT_QR_UNAVAILABLE =
@@ -32,6 +33,7 @@
   let loadedOnce = false;
   let lastView = '';
   let lastHomePhonesKey = '';
+  let addPhoneOpen = false;
   let removeTarget = null;
   let updatePromptKey = '';
   let updatePromptMode = '';
@@ -47,6 +49,10 @@
     const el = typeof target === 'string' ? $(target) : target;
     const text = value == null ? '' : String(value);
     if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function setAllText(selector, value) {
+    qsa(selector).forEach((el) => setText(el, value));
   }
 
   function setHidden(target, hidden) {
@@ -246,21 +252,25 @@
     if (!state) return;
     const ms = lockout.active ? Math.max(0, lockout.until - Date.now()) : 0;
     const locked =
-      Boolean(state.running) && homeDevices(state).length === 0 && lockout.active && ms > 0;
+      Boolean(state.running) &&
+      homeDevices(state).length < MAX_PAIRED_DEVICES &&
+      lockout.active &&
+      ms > 0;
     const seconds = locked ? Math.ceil(ms / 1000) : 0;
     const percent =
       locked && lockout.total > 0
         ? Math.max(0, Math.min(100, (ms / lockout.total) * 100))
         : 0;
 
-    $('pairCode').classList.toggle('locked', locked);
-    setHidden('lockoutBox', !locked);
-    setText('lockoutSeconds', `${seconds} s`);
-    const bar = $('lockoutBar');
-    if (bar) bar.style.width = `${percent}%`;
+    qsa('[data-pair="code"]').forEach((node) => node.classList.toggle('locked', locked));
+    qsa('[data-pair="lockoutBox"]').forEach((node) => setHidden(node, !locked));
+    setAllText('[data-pair="lockoutSeconds"]', `${seconds} s`);
+    qsa('[data-pair="lockoutBar"]').forEach((bar) => {
+      bar.style.width = `${percent}%`;
+    });
 
-    setText(
-      'pairDesc',
+    setAllText(
+      '[data-pair="desc"]',
       locked
         ? `Too many wrong codes. Pairing is paused for ${seconds} second${seconds === 1 ? '' : 's'}; a fresh code is ready when the pause ends.`
         : DEFAULT_PAIR_DESC
@@ -279,16 +289,21 @@
 
   function updateQr(s) {
     const hasAddress = Boolean(s.connection.advertisedIp);
-    const ready = Boolean(s.running) && hasAddress && homeDevices(s).length === 0;
+    const devices = homeDevices(s);
+    const ready =
+      Boolean(s.running) &&
+      hasAddress &&
+      (devices.length === 0 ||
+        (addPhoneOpen && devices.length < MAX_PAIRED_DEVICES));
     const key = ready
       ? s.pairing.uri || `${s.pairing.code}@${s.connection.advertisedIp}:${s.port}`
       : '';
 
-    setHidden('qrWrap', !hasAddress);
-    setHidden('qrUnavailable', hasAddress);
+    qsa('[data-pair="qrWrap"]').forEach((node) => setHidden(node, !hasAddress));
+    qsa('[data-pair="qrUnavailable"]').forEach((node) => setHidden(node, hasAddress));
     if (!hasAddress) {
-      setText(
-        'qrUnavailableText',
+      setAllText(
+        '[data-pair="qrUnavailableText"]',
         s.connection.networkHint || s.connection.addressHint || DEFAULT_QR_UNAVAILABLE
       );
     }
@@ -802,6 +817,7 @@
     const hasAddress = Boolean(s.connection.serverUrl);
     const view = !running ? 'setup' : devices.length > 0 ? 'home' : 'pair';
     const shownView = settingsOpen ? 'settings' : view;
+    if (!running || devices.length !== 1) addPhoneOpen = false;
 
     document.body.dataset.status = s.status || 'stopped';
     document.body.dataset.view = shownView;
@@ -824,12 +840,24 @@
       if (content) content.scrollTop = 0;
     }
 
+    // Pairing cards (Pair view + Add phone panel on Home) --------------
+    qsa('[data-pair="eyebrow"]').forEach((node) => {
+      setText(
+        node,
+        scanning ? 'SCANNING YOUR MUSIC' : node.dataset.pairIdle || 'PAIR YOUR PHONE'
+      );
+    });
+    setAllText(
+      '[data-pair="modeBadge"]',
+      s.modes.selected === 'anywhere' ? 'Tailscale' : s.modes.selectedShort
+    );
+    qsa('[data-pair="scan"]').forEach((node) => setHidden(node, !scanning));
+    setAllText('[data-pair="code"]', s.pairing.prettyCode || '000 000');
+    qsa('[data-pair="copy"]').forEach((button) => {
+      button.disabled = !s.pairing.code;
+    });
+
     // Pair view (running, waiting for phone) ---------------------------
-    setText('pairEyebrow', scanning ? 'SCANNING YOUR MUSIC' : 'PAIR YOUR PHONE');
-    setText('pairModeBadge', s.modes.selected === 'anywhere' ? 'Tailscale' : s.modes.selectedShort);
-    setHidden('scanState', !scanning);
-    setText('pairCode', s.pairing.prettyCode || '000 000');
-    $('copyCodeBtn').disabled = !s.pairing.code;
     setText('pairPhoneName', deviceLabel || 'Phone not connected');
     setText(
       'pairPhoneSub',
@@ -844,6 +872,17 @@
     pairPhoneDot.classList.toggle('pulse', devices.length === 0 && !scanning);
 
     // Home view (paired) ----------------------------------------------
+    const homeAddBtn = $('homeAddPhoneBtn');
+    const showAddPhone = addPhoneOpen && devices.length < MAX_PAIRED_DEVICES;
+    homeAddBtn.hidden = devices.length >= MAX_PAIRED_DEVICES;
+    homeAddBtn.disabled = devices.length >= MAX_PAIRED_DEVICES;
+    homeAddBtn.classList.toggle('is-active', showAddPhone);
+    homeAddBtn.setAttribute('aria-expanded', showAddPhone ? 'true' : 'false');
+    const addPhoneTitle = showAddPhone ? 'Close pairing' : 'Add another phone';
+    homeAddBtn.title = addPhoneTitle;
+    homeAddBtn.setAttribute('aria-label', addPhoneTitle);
+    setHidden('homePairPanel', !showAddPhone);
+    setText('homePhoneSlots', `${devices.length} of ${MAX_PAIRED_DEVICES} connected`);
     renderHomePhones(s, devices, scanning);
     setText('homeSongCount', numberFormat.format(s.library.songs));
     const skipped = Number(s.library.skipped) || 0;
@@ -1037,8 +1076,21 @@
     $('copyUrlBtn').addEventListener('click', () => {
       if (state) copyText(state.connection.serverUrl, 'Server address copied.');
     });
-    $('copyCodeBtn').addEventListener('click', () => {
-      if (state) copyText(state.pairing.code, 'Pairing code copied.');
+    qsa('[data-pair="copy"]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (state) copyText(state.pairing.code, 'Pairing code copied.');
+      });
+    });
+
+    // Add another phone from Home
+    $('homeAddPhoneBtn').addEventListener('click', () => {
+      if (!state) return;
+      if (homeDevices(state).length >= MAX_PAIRED_DEVICES) {
+        toast('Both phone slots are full. Remove a phone first.', 'info');
+        return;
+      }
+      addPhoneOpen = !addPhoneOpen;
+      applyState(state);
     });
 
     // Remove phone modal (one card per paired phone)

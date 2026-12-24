@@ -16,8 +16,8 @@ your home Wi-Fi or, through Tailscale, from anywhere.
 - This repository contains the **server only**. The phone app is a separate
   client that speaks the HTTP API described below.
 - **Renamed from HomeTunes in 0.2.0; Settings and in-app updates arrived in
-  0.3.0; two-phone pairing arrived in 0.4.0.** Existing settings, pairing and
-  built-in Tailscale state in `%APPDATA%\HomeTunes` and
+  0.3.0; two-phone pairing arrived in 0.4.0; the add-phone button on Home
+  arrived in 0.5.0.** Existing settings, pairing and built-in Tailscale state in `%APPDATA%\HomeTunes` and
   `%LOCALAPPDATA%\HomeTunes` are migrated automatically to
   `%APPDATA%\MyMusicServer` and `%LOCALAPPDATA%\MyMusicServer` on first launch.
   The phone app contract is unchanged: `hometunes://pair?...` links and the
@@ -98,7 +98,7 @@ too. The output is:
 
 ```
 dist\MyMusicServer.exe               portable app
-dist\MyMusicServer-Setup-0.4.0.exe   installer (versioned like MyPlayer-Setup-<version>.exe)
+dist\MyMusicServer-Setup-0.5.0.exe   installer (versioned like MyPlayer-Setup-<version>.exe)
 ```
 
 The installer mirrors MyPlayer's assisted setup: choose **Only for me** (default,
@@ -164,7 +164,11 @@ Before the server starts, the main window shows a short summary card with the
 chosen folder, song count, **Start server** and **Server settings**. After
 starting, the QR code and the phone status appear at the top. After pairing,
 the window opens **Home** with a card for each connected phone (up to two) and
-the number of songs found in its folder.
+the number of songs found in its folder. While one phone is paired and a slot
+is free, the top of **Home** has a **+** button; pressing it shows the pairing
+QR code and 6-digit code at the top of **Home** so a second phone can be added.
+The panel closes on its own once the second phone pairs, and the **+** button
+is hidden when both slots are full.
 
 1. **Start `MyMusicServer.exe`.**
 2. **Music folder.** Open **Settings** (gear in the title bar or **Server
@@ -208,7 +212,12 @@ the number of songs found in its folder.
      `409 already_paired`, including simultaneous attempts; using one code
      concurrently can pair only one new phone.
    - After pairing, the window opens **Home**, showing one connected-phone card
-     per paired phone and the number of songs found in the folder. **Rescan**
+     per paired phone and the number of songs found in the folder. With one
+     phone paired, press the **+** button at the top of **Home** to show the
+     pairing QR code and 6-digit code at the top of **Home** and add a second
+     phone; press it again (now shown as **×**) to close the panel. The panel
+     closes automatically when the second phone pairs, and the **+** button is
+     hidden once both slots are full. **Rescan**
      picks up added or removed songs even while the server is running;
      `library_version` only increases when the library content actually
      changed. Files that could not be read are reported below the song count.
@@ -417,7 +426,7 @@ exactly like a header key.
 
 | Method and path | Auth | Result |
 | --- | --- | --- |
-| `GET /api/v1/status` | none | `200 {"name":"MyMusicServer","version":"0.4.0","paired":false}` |
+| `GET /api/v1/status` | none | `200 {"name":"MyMusicServer","version":"0.5.0","paired":false}` |
 | `POST /api/v1/pair` | none | Body `{"code":"123456","device_name":"Pixel 9"}`. `200 {"key":"<64 hex>"}` on success. Errors: `401 invalid_code`, `409 already_paired`, `429 too_many_attempts`, `400 bad_request`, `500 storage_error`. |
 | `DELETE /api/v1/pair` | key | Client self-unpair. `200 {"ok":true}`. Only the calling phone's key is invalidated at once; any other paired phone stays connected, and a new pairing code is generated. |
 | `GET /api/v1/songs?offset=0&limit=100` | key | `200 {"total":4,"library_version":1,"songs":[ … ]}` |
@@ -539,7 +548,7 @@ curl.exe -s http://10.82.3.21:8080/api/v1/status
 ```
 
 ```json
-{"name":"MyMusicServer","version":"0.4.0","paired":false}
+{"name":"MyMusicServer","version":"0.5.0","paired":false}
 ```
 
 #### 2. Pair (no key)
