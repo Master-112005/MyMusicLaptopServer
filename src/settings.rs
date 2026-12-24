@@ -1,7 +1,7 @@
 //! Persistent settings stored in `%APPDATA%\MyMusicServer\settings.json`.
 //!
-//! Only the SHA-256 hash of a paired client's key is written to disk. The raw
-//! key is returned to the client once and is never stored or logged.
+//! Only the SHA-256 hashes of paired clients' keys are written to disk. Raw
+//! keys are returned to each client once and are never stored or logged.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -15,15 +15,49 @@ fn default_port() -> u16 {
     DEFAULT_PORT
 }
 
+/// One paired phone that survives a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedDeviceSettings {
+    /// Name chosen by the paired phone.
+    #[serde(default)]
+    pub device_name: String,
+    /// Lower-case hex SHA-256 of this phone's API key. Never the key itself.
+    #[serde(default)]
+    pub key_hash: String,
+}
+
 /// Pairing information that survives a restart.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingSettings {
-    /// Name chosen by the paired phone.
+    /// Currently paired phones (up to two).
     #[serde(default)]
+    pub devices: Vec<PairedDeviceSettings>,
+    /// Legacy single-phone fields written by older versions. Migrated into
+    /// `devices` on load and omitted from new saves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
-    /// Lower-case hex SHA-256 of the API key. Never the key itself.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_hash: Option<String>,
+}
+
+impl PairingSettings {
+    /// Move legacy single-phone fields into `devices` and clear them so the
+    /// next save writes only the new format.
+    pub fn normalize_legacy(mut self) -> Self {
+        if self.devices.is_empty() {
+            if let (Some(name), Some(hash)) = (self.device_name.take(), self.key_hash.take()) {
+                if !hash.trim().is_empty() {
+                    self.devices.push(PairedDeviceSettings {
+                        device_name: name,
+                        key_hash: hash,
+                    });
+                }
+            }
+        }
+        self.device_name = None;
+        self.key_hash = None;
+        self
+    }
 }
 
 /// Everything MyMusicServer persists between launches.

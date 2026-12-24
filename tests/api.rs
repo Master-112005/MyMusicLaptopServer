@@ -564,7 +564,7 @@ async fn protected_endpoints_require_a_valid_bearer_key() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn pairing_flow_only_stores_a_hash_and_rejects_second_phone() {
+async fn pairing_flow_stores_hashes_for_two_phones_and_rejects_a_third() {
     let server = TestServer::fresh().await;
     let code = server.core.pairing_code();
     assert_eq!(code.len(), 6);
@@ -631,36 +631,164 @@ async fn pairing_flow_only_stores_a_hash_and_rejects_second_phone() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
-    // Only a hash of the key is written to disk.
+    // Only hashes of the keys are written to disk.
     let saved_text = std::fs::read_to_string(server.settings_path()).unwrap();
     assert!(!saved_text.contains(&key), "the raw key must never be on disk");
     let saved: AppSettings = serde_json::from_str(&saved_text).unwrap();
-    assert_eq!(saved.pairing.device_name.as_deref(), Some("Pixel 9"));
-    let stored_hash = saved.pairing.key_hash.expect("a key hash must be stored");
+    assert_eq!(saved.pairing.devices.len(), 1);
+    assert_eq!(saved.pairing.devices[0].device_name, "Pixel 9");
+    let stored_hash = saved.pairing.devices[0].key_hash.clone();
     assert_eq!(stored_hash.len(), 64);
     assert_eq!(
         stored_hash,
         hex::encode(<sha2::Sha256 as sha2::Digest>::digest(key.as_bytes()))
     );
+    assert!(saved.pairing.device_name.is_none());
+    assert!(saved.pairing.key_hash.is_none());
     let saved_value: Value = serde_json::from_str(&saved_text).unwrap();
+    assert_exact_keys(&saved_value["pairing"], &["devices"]);
     assert_exact_keys(
-        &saved_value["pairing"],
+        &saved_value["pairing"]["devices"][0],
         &["device_name", "key_hash"],
     );
 
-    // Every other attempt while paired is refused, even with the right code.
+    // Pairing rotates the code, so the old code is no longer accepted.
+    let rotated_code = server.core.pairing_code();
+    assert_ne!(rotated_code, code);
     let response = server.post_pair(&code, "Second Phone").await;
-    assert_error(response, StatusCode::CONFLICT, "already_paired").await;
-    let response = server.post_pair(&wrong, "Second Phone").await;
-    assert_error(response, StatusCode::CONFLICT, "already_paired").await;
-    assert_eq!(server.core.paired_device().as_deref(), Some("Pixel 9"));
+    assert_error(response, StatusCode::UNAUTHORIZED, "invalid_code").await;
 
-    // A fresh load from the same settings folder restores the pairing and
-    // accepts only the stored key.
+    // A second phone can pair with the fresh code and gets its own key.
+    let response = server.post_pair(&rotated_code, "Second Phone").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let second: PairResponse = response.json().await.unwrap();
+    let second_key = second.key;
+    assert_eq!(second_key.len(), 64);
+    assert_ne!(second_key, key);
+    assert_eq!(
+        server
+            .core
+            .paired_devices()
+            .iter()
+            .map(|device| device.device_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Pixel 9", "Second Phone"]
+    );
+
+    // Both keys work independently.
+    for device_key in [&key, &second_key] {
+        let response = server
+            .client
+            .get(server.url("/api/v1/songs"))
+            .bearer_auth(device_key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    // Both slots are now full: every further attempt is refused with or
+    // without the current code.
+    let full_code = server.core.pairing_code();
+    let response = server.post_pair(&full_code, "Third Phone").await;
+    assert_error(response, StatusCode::CONFLICT, "already_paired").await;
+    let response = server.post_pair(&wrong, "Third Phone").await;
+    assert_error(response, StatusCode::CONFLICT, "already_paired").await;
+    assert_eq!(server.core.paired_devices().len(), 2);
+
+    let saved_text = std::fs::read_to_string(server.settings_path()).unwrap();
+    assert!(!saved_text.contains(&key));
+    assert!(!saved_text.contains(&second_key));
+    let saved: AppSettings = serde_json::from_str(&saved_text).unwrap();
+    assert_eq!(saved.pairing.devices.len(), 2);
+
+    // A fresh load from the same settings folder restores both pairings and
+    // accepts both stored keys.
     let restored = Core::load(settings_path_in(server.settings_dir.path()));
-    assert!(restored.is_paired());
+    assert_eq!(restored.paired_devices().len(), 2);
     assert_eq!(restored.paired_device().as_deref(), Some("Pixel 9"));
     assert!(restored.authenticate(&key).is_ok());
+    assert!(restored.authenticate(&second_key).is_ok());
+}
+
+#[tokio::test]
+async fn delete_pair_removes_only_the_calling_phone_and_remove_device_removes_one() {
+    let server = TestServer::fresh().await;
+
+    let first_code = server.core.pairing_code();
+    let first_key = server.pair("First Phone").await;
+    assert_ne!(server.core.pairing_code(), first_code);
+    let second_code = server.core.pairing_code();
+    let second_key = server.pair("Second Phone").await;
+    assert_ne!(server.core.pairing_code(), second_code);
+    let devices = server.core.paired_devices();
+    assert_eq!(devices.len(), 2);
+    let first_id = server.core.authenticate(&first_key).unwrap();
+    let second_id = server.core.authenticate(&second_key).unwrap();
+    assert_ne!(first_id, second_id);
+
+    // The first phone unpairs itself: only its key stops working.
+    let response = server
+        .client
+        .delete(server.url("/api/v1/pair"))
+        .bearer_auth(&first_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(server.core.paired_devices().len(), 1);
+    assert_eq!(server.core.paired_device().as_deref(), Some("Second Phone"));
+    let response = server
+        .client
+        .get(server.url("/api/v1/songs"))
+        .bearer_auth(&first_key)
+        .send()
+        .await
+        .unwrap();
+    assert_error(response, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    let response = server
+        .client
+        .get(server.url("/api/v1/songs"))
+        .bearer_auth(&second_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The freed slot accepts a new phone; removing it by id leaves the other
+    // phone paired and revokes only the removed phone's key.
+    let third_code = server.core.pairing_code();
+    let third_key = server.pair("Third Phone").await;
+    assert_ne!(server.core.pairing_code(), third_code);
+    let third_id = server.core.authenticate(&third_key).unwrap();
+    server.core.remove_device(third_id).unwrap();
+    assert!(server.core.remove_device(third_id).is_err());
+    assert_eq!(server.core.paired_devices().len(), 1);
+    assert_eq!(server.core.paired_device().as_deref(), Some("Second Phone"));
+    let response = server
+        .client
+        .get(server.url("/api/v1/songs"))
+        .bearer_auth(&third_key)
+        .send()
+        .await
+        .unwrap();
+    assert_error(response, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    let response = server
+        .client
+        .get(server.url("/api/v1/songs"))
+        .bearer_auth(&second_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The removal must be persisted: a restart keeps only the surviving phone.
+    let restored = Core::load(settings_path_in(server.settings_dir.path()));
+    assert_eq!(restored.paired_devices().len(), 1);
+    assert_eq!(restored.paired_device().as_deref(), Some("Second Phone"));
+    assert!(restored.authenticate(&second_key).is_ok());
+    assert!(restored.authenticate(&third_key).is_err());
+    assert!(restored.authenticate(&first_key).is_err());
 }
 
 #[tokio::test]
@@ -710,11 +838,18 @@ async fn pairing_survives_a_restart() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
+    // The restored phone does not fill both slots: one more phone can pair.
     let code = server.core.pairing_code();
     let response = server.post_pair(&code, "Another Phone").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let second: PairResponse = response.json().await.unwrap();
+    let second_key = second.key;
+    assert_ne!(second_key, key);
+    let response = server.post_pair(&code, "Third Phone").await;
     assert_error(response, StatusCode::CONFLICT, "already_paired").await;
 
-    // The old key can still unpair after the restart.
+    // The old key can still unpair itself after the restart; the second
+    // phone stays paired.
     let response = server
         .client
         .delete(server.url("/api/v1/pair"))
@@ -732,6 +867,14 @@ async fn pairing_survives_a_restart() {
         .await
         .unwrap();
     assert_error(response, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    let response = server
+        .client
+        .get(server.url("/api/v1/songs"))
+        .bearer_auth(&second_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -786,12 +929,12 @@ async fn five_wrong_codes_lock_out_pairing_and_rotate_the_code() {
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     let response = server.post_pair("", "Owner").await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(server.core.settings_snapshot().pairing.key_hash.is_none());
+    assert!(server.core.settings_snapshot().pairing.devices.is_empty());
     assert!(!server.core.is_paired());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn simultaneous_pair_attempts_pair_exactly_one_phone() {
+async fn simultaneous_pair_attempts_with_the_same_code_pair_exactly_one_phone() {
     let server = TestServer::fresh().await;
     let code = server.core.pairing_code();
     let contenders = 10usize;
@@ -818,7 +961,8 @@ async fn simultaneous_pair_attempts_pair_exactly_one_phone() {
     }
 
     let mut winners: Vec<(usize, String)> = Vec::new();
-    let mut conflicts = 0usize;
+    let mut invalid = 0usize;
+    let mut locked_out = 0usize;
     while let Some(joined) = tasks.join_next().await {
         let (index, status, body) = joined.unwrap();
         match status {
@@ -826,16 +970,32 @@ async fn simultaneous_pair_attempts_pair_exactly_one_phone() {
                 assert_exact_keys(&body, &["key"]);
                 winners.push((index, body["key"].as_str().unwrap().to_owned()));
             }
-            StatusCode::CONFLICT => {
-                assert_eq!(body["error"], "already_paired");
-                conflicts += 1;
+            StatusCode::UNAUTHORIZED => {
+                assert_eq!(
+                    body["error"], "invalid_code",
+                    "contender {index} has unexpected 401 body: {body}"
+                );
+                invalid += 1;
+            }
+            StatusCode::TOO_MANY_REQUESTS => {
+                assert_eq!(
+                    body["error"], "too_many_attempts",
+                    "contender {index} has unexpected 429 body: {body}"
+                );
+                locked_out += 1;
             }
             other => panic!("unexpected status {other} for contender {index}: {body}"),
         }
     }
 
-    assert_eq!(winners.len(), 1, "exactly one phone may pair");
-    assert_eq!(conflicts, contenders - 1);
+    // The code rotates on the first successful pair, so the single captured
+    // code can never pair a second phone: exactly one contender wins. The
+    // remaining stale attempts are counted as wrong codes and eventually
+    // trip the lockout.
+    assert_eq!(winners.len(), 1, "exactly one phone may pair per code");
+    assert_eq!(invalid + locked_out, contenders - 1);
+    assert_eq!(invalid, 5, "five stale attempts count as wrong codes");
+    assert_eq!(locked_out, contenders - 6);
 
     let (winner_index, winner_key) = &winners[0];
     assert_eq!(
@@ -843,9 +1003,10 @@ async fn simultaneous_pair_attempts_pair_exactly_one_phone() {
         Some(format!("Phone {winner_index}").as_str())
     );
     assert!(server.core.authenticate(winner_key).is_ok());
+    assert_eq!(server.core.paired_devices().len(), 1);
 
-    // Immediately after the race the winner can use its key and nobody else is
-    // paired; the server reports the winner's name.
+    // Immediately after the race the winner can use its key; a fresh code
+    // remains available for the second phone slot.
     let response = server
         .client
         .get(server.url("/api/v1/songs"))
@@ -1769,7 +1930,7 @@ async fn remove_phone_aborts_inflight_streams() {
     // --- Path 2: the phone unpairs itself via DELETE /pair while streaming --
     let second_code = server.core.pairing_code();
     let key2 = server.pair("Second Phone").await;
-    assert_eq!(server.core.pairing_code(), second_code);
+    assert_ne!(server.core.pairing_code(), second_code);
 
     let mut response = server
         .client

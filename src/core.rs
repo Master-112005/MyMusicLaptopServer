@@ -6,9 +6,11 @@ use crate::library::{Library, ScanResult, SongEntry};
 use crate::model::Song;
 use crate::pairing::{
     key_hash_from_hex, key_hash_to_hex, new_key, AuthError, PairError, PairingRuntime,
-    PairedClient,
+    PairedClient, PairedDevice, MAX_PAIRED_DEVICES,
 };
-use crate::settings::{load_settings, save_settings, AppSettings, PairingSettings};
+use crate::settings::{
+    load_settings, save_settings, AppSettings, PairedDeviceSettings, PairingSettings,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -34,28 +36,48 @@ pub struct Core {
 
 impl Core {
     /// Load saved settings and pairing from `settings_path`. Missing or damaged
-    /// files produce safe defaults; a stored key hash restores the paired phone.
+    /// files produce safe defaults; stored key hashes restore the paired phones
+    /// (including a single-phone pairing written by an older version).
     pub fn load(settings_path: impl Into<PathBuf>) -> std::sync::Arc<Self> {
         let settings_path = settings_path.into();
         let mut settings = load_settings(&settings_path);
+        settings.pairing = settings.pairing.normalize_legacy();
 
-        let paired = match (&settings.pairing.key_hash, &settings.pairing.device_name) {
-            (Some(hash_text), device_name) => key_hash_from_hex(hash_text).map(|key_hash| PairedClient {
-                device_name: device_name
-                    .clone()
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| "Paired Phone".to_owned()),
+        let mut clients = Vec::new();
+        let mut cleaned_devices = Vec::new();
+        for device in settings.pairing.devices.iter().take(MAX_PAIRED_DEVICES) {
+            let Some(key_hash) = key_hash_from_hex(&device.key_hash) else {
+                continue;
+            };
+            let trimmed = device.device_name.trim();
+            let device_name = if trimmed.is_empty() {
+                "Paired Phone".to_owned()
+            } else {
+                trimmed.to_owned()
+            };
+            clients.push(PairedClient {
+                id: clients.len() as u64 + 1,
+                device_name: device_name.clone(),
                 key_hash,
-            }),
-            _ => None,
-        };
-        if paired.is_none() {
-            // Drop partial or corrupt pairing records instead of carrying them
-            // around in memory.
-            settings.pairing = PairingSettings::default();
+            });
+            cleaned_devices.push(PairedDeviceSettings {
+                device_name,
+                key_hash: key_hash_to_hex(&key_hash),
+            });
         }
+        // Drop partial, corrupt or extra pairing records instead of carrying
+        // them around in memory.
+        settings.pairing = if cleaned_devices.is_empty() {
+            PairingSettings::default()
+        } else {
+            PairingSettings {
+                devices: cleaned_devices,
+                device_name: None,
+                key_hash: None,
+            }
+        };
 
-        let pairing = PairingRuntime::new(paired);
+        let pairing = PairingRuntime::new(clients);
         std::sync::Arc::new(Self {
             inner: Mutex::new(Inner { settings, pairing }),
             library: RwLock::new(Library::new()),
@@ -146,8 +168,24 @@ impl Core {
         self.inner().pairing.code().to_owned()
     }
 
+    /// First paired phone's name, kept for single-phone callers and snapshots.
     pub fn paired_device(&self) -> Option<String> {
         self.inner().pairing.paired_device().map(str::to_owned)
+    }
+
+    /// Every currently paired phone (id + name, never keys).
+    pub fn paired_devices(&self) -> Vec<PairedDevice> {
+        paired_device_list(&self.inner().pairing)
+    }
+
+    /// Pairing code and paired phones read under one lock, so UI snapshots
+    /// never mix the code from before a pairing change with the list after it.
+    pub fn pairing_snapshot(&self) -> (String, Vec<PairedDevice>) {
+        let inner = self.inner();
+        (
+            inner.pairing.code().to_owned(),
+            paired_device_list(&inner.pairing),
+        )
     }
 
     pub fn is_paired(&self) -> bool {
@@ -160,7 +198,8 @@ impl Core {
     }
 
     /// Attempt to pair. The check, code rotation and key storage all happen
-    /// under one mutex, so simultaneous attempts cannot both succeed.
+    /// under one mutex, so simultaneous attempts cannot exceed the two-phone
+    /// limit.
     pub fn pair(&self, code: &str, device_name: &str) -> Result<String, PairError> {
         let now = Instant::now();
         let mut inner = self.inner();
@@ -169,10 +208,14 @@ impl Core {
 
         let (key, key_hash) = new_key();
         let previous_pairing = inner.settings.pairing.clone();
-        inner.settings.pairing = PairingSettings {
-            device_name: Some(device_name.to_owned()),
-            key_hash: Some(key_hash_to_hex(&key_hash)),
-        };
+        inner
+            .settings
+            .pairing
+            .devices
+            .push(PairedDeviceSettings {
+                device_name: device_name.to_owned(),
+                key_hash: key_hash_to_hex(&key_hash),
+            });
 
         // Persist before committing in memory: if the key cannot be saved, the
         // phone would not survive a restart, so the pairing is rolled back.
@@ -188,37 +231,48 @@ impl Core {
         Ok(key)
     }
 
-    /// Validate an API key and return the pairing epoch it belongs to.
+    /// Validate an API key and return the paired client id (stream epoch).
     pub fn authenticate(&self, key: &str) -> Result<u64, AuthError> {
         self.inner().pairing.authenticate(key)
     }
 
-    /// The client unpaired itself via `DELETE /pair`.
+    /// The client unpaired itself via `DELETE /pair`. Only the calling phone
+    /// is removed; any other paired phone remains connected.
     pub fn unpair_with_key(&self, key: &str) -> Result<(), UnpairError> {
         let mut inner = self.inner();
-        inner
-            .pairing
-            .authenticate(key)
-            .map_err(|_| UnpairError::Unauthorized)?;
+        if inner.pairing.unpair_with_key(key).is_none() {
+            return Err(UnpairError::Unauthorized);
+        }
 
         // Invalidate immediately, even if saving the settings file fails.
-        inner.pairing.unpair();
-        inner.settings.pairing = PairingSettings::default();
+        inner.settings.pairing = pairing_settings_from(&inner.pairing);
         save_settings(&self.settings_path, &inner.settings)
             .map_err(|error| UnpairError::Storage(format!("Could not save settings: {error}")))
     }
 
-    /// "Remove Phone" in the window. Also used for a paired client whose saved
-    /// pairing is being discarded.
+    /// Remove one paired phone by its id ("Remove phone" in the UI). The other
+    /// phone's key and streams are untouched; the pairing code rotates.
+    pub fn remove_device(&self, id: u64) -> Result<(), String> {
+        let mut inner = self.inner();
+        if !inner.pairing.unpair_device(id) {
+            return Err("That phone is no longer paired.".to_owned());
+        }
+        inner.settings.pairing = pairing_settings_from(&inner.pairing);
+        save_settings(&self.settings_path, &inner.settings)
+            .map_err(|error| format!("Could not save settings: {error}"))
+    }
+
+    /// Remove every paired phone. Kept for legacy callers and tests.
     pub fn remove_phone(&self) -> Result<(), String> {
         let mut inner = self.inner();
-        inner.pairing.unpair();
+        inner.pairing.unpair_all();
         inner.settings.pairing = PairingSettings::default();
         save_settings(&self.settings_path, &inner.settings)
             .map_err(|error| format!("Could not save settings: {error}"))
     }
 
-    /// True while a stream opened at `epoch` still belongs to the paired phone.
+    /// True while a stream opened by the phone with id `epoch` still belongs
+    /// to a paired phone.
     pub fn stream_authorized(&self, epoch: u64) -> bool {
         self.inner().pairing.is_epoch_authorized(epoch)
     }
@@ -284,6 +338,35 @@ impl Core {
     }
 }
 
+/// Safe-to-display list of paired phones from the live runtime.
+fn paired_device_list(pairing: &PairingRuntime) -> Vec<PairedDevice> {
+    pairing
+        .paired_devices()
+        .iter()
+        .map(|client| PairedDevice {
+            id: client.id,
+            device_name: client.device_name.clone(),
+        })
+        .collect()
+}
+
+/// Build the persisted pairing list from the live runtime so settings on disk
+/// always mirror exactly which phones remain paired.
+fn pairing_settings_from(pairing: &PairingRuntime) -> PairingSettings {
+    PairingSettings {
+        devices: pairing
+            .paired_devices()
+            .iter()
+            .map(|client| PairedDeviceSettings {
+                device_name: client.device_name.clone(),
+                key_hash: key_hash_to_hex(&client.key_hash),
+            })
+            .collect(),
+        device_name: None,
+        key_hash: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,12 +394,76 @@ mod tests {
         let saved = std::fs::read_to_string(core.settings_path()).unwrap();
         assert!(!saved.contains(&key), "raw key must never be written to disk");
         assert!(saved.contains(&key_hash_to_hex(&hash_key(&key))));
-        assert_eq!(core.authenticate(&key), Ok(2));
+        assert_eq!(core.authenticate(&key), Ok(1));
 
         // A fresh Core from the same file remembers the phone and key.
         let restored = Core::load(settings_path_in(dir.path()));
         assert!(restored.is_paired());
         assert_eq!(restored.paired_device().as_deref(), Some("Pixel 9"));
         assert!(restored.authenticate(&key).is_ok());
+    }
+
+    #[test]
+    fn two_phones_persist_and_legacy_single_phone_settings_migrate() {
+        let (dir, core) = temp_core();
+
+        let code1 = core.pairing_code();
+        let key1 = core.pair(&code1, "Pixel 9").unwrap();
+        let code2 = core.pairing_code();
+        assert_ne!(code2, code1);
+        let key2 = core.pair(&code2, "Tablet").unwrap();
+        let third_code = core.pairing_code();
+        assert_eq!(
+            core.pair(&third_code, "Third Phone").unwrap_err(),
+            PairError::AlreadyPaired
+        );
+
+        let saved = std::fs::read_to_string(core.settings_path()).unwrap();
+        assert!(!saved.contains(&key1));
+        assert!(!saved.contains(&key2));
+        let parsed: AppSettings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(parsed.pairing.devices.len(), 2);
+        assert!(parsed.pairing.device_name.is_none());
+        assert!(parsed.pairing.key_hash.is_none());
+
+        // Both phones and their independent keys survive a restart.
+        let restored = Core::load(settings_path_in(dir.path()));
+        assert_eq!(restored.paired_devices().len(), 2);
+        assert_eq!(restored.paired_device().as_deref(), Some("Pixel 9"));
+        let devices = restored.paired_devices();
+        assert_eq!(devices[0].device_name, "Pixel 9");
+        assert_eq!(devices[1].device_name, "Tablet");
+        assert_ne!(devices[0].id, devices[1].id);
+        let id1 = restored.authenticate(&key1).unwrap();
+        let id2 = restored.authenticate(&key2).unwrap();
+        assert_eq!(id1, devices[0].id);
+        assert_eq!(id2, devices[1].id);
+
+        // Removing one phone persists only the remaining phone.
+        restored.remove_device(id1).unwrap();
+        assert_eq!(restored.authenticate(&key1), Err(AuthError::Unauthorized));
+        assert_eq!(restored.authenticate(&key2).unwrap(), id2);
+        let reloaded = Core::load(settings_path_in(dir.path()));
+        assert_eq!(reloaded.paired_devices().len(), 1);
+        assert_eq!(reloaded.paired_device().as_deref(), Some("Tablet"));
+        assert!(reloaded.authenticate(&key2).is_ok());
+        assert!(reloaded.authenticate(&key1).is_err());
+
+        // A settings file written by the old single-phone version migrates.
+        let legacy_dir = tempfile::tempdir().unwrap();
+        let legacy_path = settings_path_in(legacy_dir.path());
+        let legacy_hash = key_hash_to_hex(&hash_key("legacy-key"));
+        std::fs::write(
+            &legacy_path,
+            format!(
+                r#"{{"folder":null,"port":8080,"pairing":{{"device_name":"Old Phone","key_hash":"{legacy_hash}"}}}}"#
+            ),
+        )
+        .unwrap();
+        let migrated = Core::load(&legacy_path);
+        assert!(migrated.is_paired());
+        assert_eq!(migrated.paired_device().as_deref(), Some("Old Phone"));
+        assert_eq!(migrated.authenticate("legacy-key"), Ok(1));
+        assert_eq!(migrated.paired_devices().len(), 1);
     }
 }

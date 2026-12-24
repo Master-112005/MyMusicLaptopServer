@@ -31,6 +31,8 @@
   let polling = false;
   let loadedOnce = false;
   let lastView = '';
+  let lastHomePhonesKey = '';
+  let removeTarget = null;
   let updatePromptKey = '';
   let updatePromptMode = '';
   let updatePromptDismissed = '';
@@ -244,7 +246,7 @@
     if (!state) return;
     const ms = lockout.active ? Math.max(0, lockout.until - Date.now()) : 0;
     const locked =
-      Boolean(state.running) && !state.pairing.pairedDevice && lockout.active && ms > 0;
+      Boolean(state.running) && homeDevices(state).length === 0 && lockout.active && ms > 0;
     const seconds = locked ? Math.ceil(ms / 1000) : 0;
     const percent =
       locked && lockout.total > 0
@@ -277,7 +279,7 @@
 
   function updateQr(s) {
     const hasAddress = Boolean(s.connection.advertisedIp);
-    const ready = Boolean(s.running) && hasAddress && !s.pairing.pairedDevice;
+    const ready = Boolean(s.running) && hasAddress && homeDevices(s).length === 0;
     const key = ready
       ? s.pairing.uri || `${s.pairing.code}@${s.connection.advertisedIp}:${s.port}`
       : '';
@@ -677,14 +679,94 @@
     if (ok) toast('Opened the sign-in link in your browser.', 'success');
   }
 
-  function openRemoveModal() {
-    if (!state || !state.pairing.pairedDevice) return;
-    setText('confirmRemoveName', state.pairing.pairedDevice);
+  const TRASH_ICON =
+    '<svg viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.8h5V7m-7.5 0 .8 11.8a2 2 0 0 0 2 1.9h4.4a2 2 0 0 0 2-1.9L17 7M10 11v5.5M14 11v5.5"/></svg>';
+
+  function homeDevices(s) {
+    const pairing = (s && s.pairing) || {};
+    const devices = [];
+    if (Array.isArray(pairing.pairedDevices)) {
+      for (const item of pairing.pairedDevices) {
+        if (!item) continue;
+        const id = Number(item.id) || 0;
+        const name = String(item.deviceName || '').trim();
+        if (name) devices.push({ id, deviceName: name });
+      }
+    }
+    if (devices.length > 0) return devices;
+    // Older backends only sent the first paired phone's name.
+    return pairing.pairedDevice
+      ? [{ id: 0, deviceName: String(pairing.pairedDevice) }]
+      : [];
+  }
+
+  function renderHomePhones(s, devices, scanning) {
+    const container = $('homePhones');
+    if (!container) return;
+    const key = devices.map((device) => `${device.id}:${device.deviceName}`).join('\u0000');
+    if (key !== lastHomePhonesKey) {
+      lastHomePhonesKey = key;
+      container.replaceChildren();
+      devices.forEach((device, index) => {
+        const card = document.createElement('div');
+        card.className = 'card phone-card home-phone';
+
+        const avatar = document.createElement('span');
+        avatar.className = 'avatar';
+        avatar.textContent = (device.deviceName.trim().charAt(0) || 'P').toUpperCase();
+
+        const copy = document.createElement('div');
+        copy.className = 'phone-copy';
+
+        const label = document.createElement('span');
+        label.className = 'label';
+        label.textContent =
+          devices.length > 1
+            ? `CONNECTED PHONE ${index + 1} OF ${devices.length}`
+            : 'CONNECTED PHONE';
+
+        const name = document.createElement('strong');
+        name.textContent = device.deviceName;
+
+        const status = document.createElement('small');
+        status.className = 'inline-status';
+        const dot = document.createElement('span');
+        dot.className = 'status-dot tone-green home-device-dot';
+        const sub = document.createElement('span');
+        sub.className = 'home-device-sub';
+        status.append(dot, sub);
+        copy.append(label, name, status);
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'icon-button danger';
+        remove.title = 'Remove phone';
+        remove.setAttribute('aria-label', `Remove ${device.deviceName}`);
+        remove.dataset.removeDevice = String(device.id);
+        remove.innerHTML = TRASH_ICON;
+
+        card.append(avatar, copy, remove);
+        container.append(card);
+      });
+    }
+    const statusText = scanning
+      ? 'Connected · scanning library'
+      : s.status === 'streaming'
+        ? 'Streaming now'
+        : 'Connected';
+    qsa('.home-device-sub', container).forEach((node) => setText(node, statusText));
+  }
+
+  function openRemoveModal(device) {
+    if (!state || !device) return;
+    removeTarget = device;
+    setText('confirmRemoveName', device.deviceName);
     setHidden('confirmRemove', false);
     $('confirmRemoveBtn').focus();
   }
 
   function closeRemoveModal() {
+    removeTarget = null;
     setHidden('confirmRemove', true);
     const button = $('confirmRemoveBtn');
     button.disabled = false;
@@ -692,8 +774,13 @@
   }
 
   async function confirmRemovePhone() {
+    const target = removeTarget;
+    if (!target) return;
     const button = $('confirmRemoveBtn');
-    const ok = await runAction(button, 'remove_phone');
+    const ok =
+      target.id > 0
+        ? await runAction(button, 'remove_device', { id: target.id })
+        : await runAction(button, 'remove_phone');
     closeRemoveModal();
     if (ok) {
       await poll();
@@ -709,10 +796,11 @@
     state = s;
     const running = Boolean(s.running);
     const scanning = Boolean(s.scanning);
-    const device = s.pairing.pairedDevice || null;
+    const devices = homeDevices(s);
+    const deviceLabel = devices.map((item) => item.deviceName).join(', ') || null;
     const folder = s.folder || null;
     const hasAddress = Boolean(s.connection.serverUrl);
-    const view = !running ? 'setup' : device ? 'home' : 'pair';
+    const view = !running ? 'setup' : devices.length > 0 ? 'home' : 'pair';
     const shownView = settingsOpen ? 'settings' : view;
 
     document.body.dataset.status = s.status || 'stopped';
@@ -742,27 +830,21 @@
     setHidden('scanState', !scanning);
     setText('pairCode', s.pairing.prettyCode || '000 000');
     $('copyCodeBtn').disabled = !s.pairing.code;
-    setText('pairPhoneName', device || 'Phone not connected');
+    setText('pairPhoneName', deviceLabel || 'Phone not connected');
     setText(
       'pairPhoneSub',
-      device
+      devices.length > 0
         ? 'Connected'
         : scanning
           ? 'Waiting for the scan to finish…'
           : 'Waiting for your phone to pair…'
     );
     const pairPhoneDot = $('pairPhoneDot');
-    setTone(pairPhoneDot, device ? 'green' : scanning ? 'blue' : 'amber');
-    pairPhoneDot.classList.toggle('pulse', !device && !scanning);
+    setTone(pairPhoneDot, devices.length > 0 ? 'green' : scanning ? 'blue' : 'amber');
+    pairPhoneDot.classList.toggle('pulse', devices.length === 0 && !scanning);
 
     // Home view (paired) ----------------------------------------------
-    setText('homeAvatar', (device || 'P').trim().charAt(0).toUpperCase() || 'P');
-    setText('homeDeviceName', device || 'Phone');
-    setText(
-      'homeDeviceSub',
-      scanning ? 'Connected · scanning library' : s.status === 'streaming' ? 'Streaming now' : 'Connected'
-    );
-    setTone($('homeDeviceDot'), 'green');
+    renderHomePhones(s, devices, scanning);
     setText('homeSongCount', numberFormat.format(s.library.songs));
     const skipped = Number(s.library.skipped) || 0;
     setText('homeSongLabel', s.library.songs === 1 ? 'song found in your folder' : 'songs found in your folder');
@@ -902,6 +984,7 @@
     setText('detailPort', s.port);
     setText('detailLan', s.network.lanIp || 'Not detected');
     setText('detailTailscale', s.network.tailscaleIp || 'Not detected');
+    setText('detailPairedPhones', deviceLabel || 'None');
     setText('detailAppData', s.storage.appDataDir || '—');
     setText('detailLocalData', s.storage.localDataDir || '—');
     setText('detailHelper', s.storage.helperDir || '—');
@@ -958,8 +1041,14 @@
       if (state) copyText(state.pairing.code, 'Pairing code copied.');
     });
 
-    // Remove phone modal
-    $('homeRemoveBtn').addEventListener('click', openRemoveModal);
+    // Remove phone modal (one card per paired phone)
+    $('homePhones').addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target.closest('[data-remove-device]') : null;
+      if (!target || !state) return;
+      const id = Number(target.dataset.removeDevice);
+      const device = homeDevices(state).find((item) => item.id === id);
+      if (device) openRemoveModal(device);
+    });
     $('confirmCancelBtn').addEventListener('click', closeRemoveModal);
     $('confirmRemoveBtn').addEventListener('click', confirmRemovePhone);
     $('confirmRemove').addEventListener('click', (event) => {

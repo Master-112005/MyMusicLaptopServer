@@ -66,6 +66,8 @@ struct ActionRequest {
     mode: Option<String>,
     #[serde(default)]
     enabled: Option<bool>,
+    #[serde(default)]
+    id: Option<u64>,
 }
 
 /// Bind a random loopback port and serve the embedded UI + control API on a
@@ -447,7 +449,14 @@ fn state_json(backend: &Backend, updater: &Updater) -> Value {
 
     let (server_url, address_hint, listen_line, listen_tone, network_hint) = connection_copy(&view);
 
-    let code = core.pairing_code();
+    let (code, paired_devices) = core.pairing_snapshot();
+    let paired_device = paired_devices
+        .first()
+        .map(|device| device.device_name.clone());
+    let paired_devices_json: Vec<Value> = paired_devices
+        .iter()
+        .map(|device| json!({ "id": device.id, "deviceName": device.device_name }))
+        .collect();
     let pretty_code = if code.len() == 6 {
         format!("{} {}", &code[..3], &code[3..])
     } else {
@@ -457,7 +466,6 @@ fn state_json(backend: &Backend, updater: &Updater) -> Value {
         .advertised_ip()
         .map(|ip| net::pairing_uri(ip, view.port, &code));
     let lockout = core.lockout_remaining();
-    let paired_device = core.paired_device();
 
     let ts = &view.tailscale;
     let (ts_status_text, ts_status_tone) = tailscale_status_text(view.tailscale_enabled, ts);
@@ -497,9 +505,10 @@ fn state_json(backend: &Backend, updater: &Updater) -> Value {
             "prettyCode": pretty_code,
             "uri": contact_uri,
             "pairedDevice": paired_device,
+            "pairedDevices": paired_devices_json,
             "lockoutRemainingMs": lockout.map(|remaining| remaining.as_millis() as u64),
             "lockoutSeconds": lockout.map(whole_seconds_remaining),
-            "canRemove": paired_device.is_some(),
+            "canRemove": !paired_devices.is_empty(),
         },
         "modes": {
             "selected": mode_key(view.access_mode),
@@ -607,6 +616,13 @@ async fn action_handler(
             backend.remove_phone();
             ok_json(json!({ "ok": true }))
         }
+        "remove_device" => match request.id {
+            Some(id) => {
+                backend.remove_device(id);
+                ok_json(json!({ "ok": true }))
+            }
+            None => error_json(StatusCode::BAD_REQUEST, "A device id is required."),
+        },
         "clear_error" => {
             backend.clear_error();
             ok_json(json!({ "ok": true }))

@@ -14,6 +14,7 @@ use reqwest::{header, Client, StatusCode};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const LAN: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
@@ -63,6 +64,31 @@ fn make_library() -> (tempfile::TempDir, std::path::PathBuf) {
     copy_fixture(&fixtures, &library, "untagged_base.mp3", "Misc/plain.mp3");
     copy_fixture(&fixtures, &library, "corrupt.mp3", "Misc/broken.mp3");
     (temp, library)
+}
+
+async fn desktop_state(http: &Client, port: u16, token: &str) -> serde_json::Value {
+    http.get(format!("http://127.0.0.1:{port}/api/state"))
+        .header("x-mymusicserver-token", token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn desktop_action(
+    http: &Client,
+    port: u16,
+    token: &str,
+    body: serde_json::Value,
+) -> reqwest::Response {
+    http.post(format!("http://127.0.0.1:{port}/api/action"))
+        .header("x-mymusicserver-token", token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
 }
 
 fn new_backend(settings_dir: &Path) -> Backend {
@@ -225,7 +251,13 @@ async fn backend_full_lifecycle_start_pair_rescan_stream_stop_and_restore() {
     assert!(!saved_text.contains(&key));
     let saved: serde_json::Value = serde_json::from_str(&saved_text).unwrap();
     assert_eq!(saved["port"], port);
-    assert_eq!(saved["pairing"]["device_name"], "Backend Test Phone");
+    assert_eq!(
+        saved["pairing"]["devices"][0]["device_name"],
+        "Backend Test Phone"
+    );
+    assert_eq!(saved["pairing"]["devices"].as_array().unwrap().len(), 1);
+    assert!(saved["pairing"].get("device_name").is_none());
+    assert!(saved["pairing"].get("key_hash").is_none());
 
     // --- Rescan while running picks up additions -------------------------
     let fixtures = fixtures_dir();
@@ -637,4 +669,228 @@ async fn dropping_the_backend_releases_the_port() {
         "ports to be released after dropping the backend",
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backend_remove_device_keeps_the_other_phone_connected() {
+    let (_library_temp, library) = make_library();
+    let settings_dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let backend = new_backend(settings_dir.path());
+    let http = client();
+
+    backend.set_folder(library);
+    backend.set_port(port);
+    wait_for(
+        || {
+            let view = backend.snapshot();
+            view.folder.is_some() && view.port == port
+        },
+        Duration::from_secs(3),
+        "folder and port applied",
+    )
+    .await;
+    backend.start();
+    wait_for(
+        || {
+            let view = backend.snapshot();
+            view.phase == Phase::Running && !view.scanning
+        },
+        Duration::from_secs(20),
+        "server running",
+    )
+    .await;
+    let base = format!("http://{LAN}:{port}");
+
+    let code = backend.core().pairing_code();
+    let first = http
+        .post(format!("{base}/api/v1/pair"))
+        .json(&serde_json::json!({ "code": code, "device_name": "First Phone" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let first_key = first.json::<serde_json::Value>().await.unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let code = backend.core().pairing_code();
+    let second = http
+        .post(format!("{base}/api/v1/pair"))
+        .json(&serde_json::json!({ "code": code, "device_name": "Second Phone" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    let second_key = second.json::<serde_json::Value>().await.unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let devices = backend.core().paired_devices();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].device_name, "First Phone");
+    assert_eq!(devices[1].device_name, "Second Phone");
+    assert_eq!(backend.status(), ServerStatus::Paired);
+
+    // A third phone is refused while both slots are occupied.
+    let code = backend.core().pairing_code();
+    let third = http
+        .post(format!("{base}/api/v1/pair"))
+        .json(&serde_json::json!({ "code": code, "device_name": "Third Phone" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(third.status(), StatusCode::CONFLICT);
+
+    // Remove only the first phone through the backend actor.
+    backend.remove_device(devices[0].id);
+    wait_for(
+        || backend.core().paired_devices().len() == 1,
+        Duration::from_secs(3),
+        "first phone removal",
+    )
+    .await;
+    assert_eq!(backend.status(), ServerStatus::Paired);
+    assert_eq!(
+        backend.core().paired_device().as_deref(),
+        Some("Second Phone")
+    );
+    let response = http
+        .get(format!("{base}/api/v1/songs"))
+        .bearer_auth(&first_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = http
+        .get(format!("{base}/api/v1/songs"))
+        .bearer_auth(&second_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The saved file keeps only the surviving phone.
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(settings_path_in(settings_dir.path())).unwrap())
+            .unwrap();
+    assert_eq!(saved["pairing"]["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        saved["pairing"]["devices"][0]["device_name"],
+        "Second Phone"
+    );
+
+    // Removing every phone revokes the second key and rotates the code.
+    let code_before = backend.core().pairing_code();
+    backend.remove_phone();
+    wait_for(
+        || !backend.core().is_paired(),
+        Duration::from_secs(3),
+        "remaining phone removal",
+    )
+    .await;
+    assert_eq!(backend.status(), ServerStatus::WaitingForPhone);
+    assert_ne!(backend.core().pairing_code(), code_before);
+    let response = http
+        .get(format!("{base}/api/v1/songs"))
+        .bearer_auth(&second_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    backend.stop();
+    wait_for(
+        || backend.snapshot().phase == Phase::Stopped,
+        Duration::from_secs(5),
+        "stop",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_control_api_lists_both_phones_and_removes_one_by_id() {
+    let settings_dir = tempfile::tempdir().unwrap();
+    let backend = Arc::new(new_backend(settings_dir.path()));
+    let control = mymusicserver::desktop::start_control_server(Arc::downgrade(&backend)).unwrap();
+    let http = client();
+
+    let code = backend.core().pairing_code();
+    let first_key = backend.core().pair(&code, "Laptop Phone").unwrap();
+    let code = backend.core().pairing_code();
+    let second_key = backend.core().pair(&code, "Tablet").unwrap();
+    let devices = backend.core().paired_devices();
+    assert_eq!(devices.len(), 2);
+
+    let state = desktop_state(&http, control.port, &control.token).await;
+    assert_eq!(state["pairing"]["pairedDevice"], "Laptop Phone");
+    assert_eq!(state["pairing"]["canRemove"], true);
+    let listed = state["pairing"]["pairedDevices"].as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["id"], devices[0].id);
+    assert_eq!(listed[0]["deviceName"], "Laptop Phone");
+    assert_eq!(listed[1]["id"], devices[1].id);
+    assert_eq!(listed[1]["deviceName"], "Tablet");
+    assert!(listed[0].get("key_hash").is_none());
+    assert!(listed[0].get("keyHash").is_none());
+
+    // A missing device id is rejected without removing anything.
+    let response = desktop_action(
+        &http,
+        control.port,
+        &control.token,
+        serde_json::json!({ "action": "remove_device" }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(backend.core().paired_devices().len(), 2);
+
+    let response = desktop_action(
+        &http,
+        control.port,
+        &control.token,
+        serde_json::json!({ "action": "remove_device", "id": devices[0].id }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    wait_for(
+        || backend.core().paired_devices().len() == 1,
+        Duration::from_secs(3),
+        "desktop remove_device",
+    )
+    .await;
+    assert!(backend.core().authenticate(&first_key).is_err());
+    assert!(backend.core().authenticate(&second_key).is_ok());
+
+    let state = desktop_state(&http, control.port, &control.token).await;
+    let listed = state["pairing"]["pairedDevices"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], devices[1].id);
+    assert_eq!(listed[0]["deviceName"], "Tablet");
+    assert_eq!(state["pairing"]["pairedDevice"], "Tablet");
+
+    // The legacy remove-all action empties the list.
+    let response = desktop_action(
+        &http,
+        control.port,
+        &control.token,
+        serde_json::json!({ "action": "remove_phone" }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    wait_for(
+        || backend.core().paired_devices().is_empty(),
+        Duration::from_secs(3),
+        "desktop remove_phone",
+    )
+    .await;
+    let state = desktop_state(&http, control.port, &control.token).await;
+    assert_eq!(state["pairing"]["canRemove"], false);
+    assert_eq!(state["pairing"]["pairedDevice"], serde_json::Value::Null);
+    assert!(state["pairing"]["pairedDevices"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }

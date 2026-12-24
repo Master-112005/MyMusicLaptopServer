@@ -815,6 +815,12 @@ svg {
 }
 
 /* Phone cards ---------------------------------------------------------- */
+.phone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .phone-card {
   display: flex;
   align-items: center;

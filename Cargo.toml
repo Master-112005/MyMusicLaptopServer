@@ -1,8 +1,8 @@
 [package]
 name = "mymusicserver"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
-description = "MyMusicServer - a small Windows music server for one paired phone on the local network"
+description = "MyMusicServer - a small Windows music server for up to two paired phones on the local network"
 license = "MIT"
 
 [lib]

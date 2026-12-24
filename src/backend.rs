@@ -114,6 +114,7 @@ enum Command {
     Stop,
     Rescan,
     RemovePhone,
+    RemoveDevice(u64),
     ClearError,
     SetBuiltinTailscale(bool),
     TailscaleSignIn,
@@ -343,6 +344,11 @@ impl Backend {
 
     pub fn remove_phone(&self) {
         self.send(Command::RemovePhone);
+    }
+
+    /// Remove one paired phone by id, leaving any other paired phone alone.
+    pub fn remove_device(&self, id: u64) {
+        self.send(Command::RemoveDevice(id));
     }
 
     /// Dismiss the error banner without disturbing a running server. When the
@@ -760,6 +766,10 @@ impl Actor {
             }
             Command::Rescan => self.command_rescan(),
             Command::RemovePhone => match self.core.remove_phone() {
+                Ok(()) => self.refresh_repaint(),
+                Err(message) => self.edit_view(|view| view.error = Some(message)),
+            },
+            Command::RemoveDevice(id) => match self.core.remove_device(id) {
                 Ok(()) => self.refresh_repaint(),
                 Err(message) => self.edit_view(|view| view.error = Some(message)),
             },

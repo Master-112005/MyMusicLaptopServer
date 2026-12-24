@@ -12,7 +12,7 @@ SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "0.3.0"
+  !define PRODUCT_VERSION "0.4.0"
 !endif
 
 !define PROJECT_DIR "${__FILEDIR__}"
@@ -37,7 +37,7 @@ RequestExecutionLevel user
 !define APP_EXE "MyMusicServer.exe"
 !define APP_FILENAME "MyMusicServer"
 !define APP_PUBLISHER "RAKESH"
-!define APP_DESCRIPTION "A small Windows music server for one paired phone"
+!define APP_DESCRIPTION "A small Windows music server for up to two paired phones"
 !define APP_ICON "${PROJECT_DIR}\assets\MyMusicServer.ico"
 !define UNINSTALLER_FILENAME "Uninstall MyMusicServer.exe"
 !define INSTALL_REGISTRY_KEY "Software\MyMusicServer"

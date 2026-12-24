@@ -1,12 +1,13 @@
 //! HTTP API (`/api/v1`) built with axum.
 //!
 //! Public endpoints: `GET /status`, `POST /pair`. Every other endpoint requires
-//! `Authorization: Bearer <key>`. The media endpoints (`/stream` and `/cover`)
-//! also accept `?key=<key>` because `<audio>` and `<img>` elements cannot set
-//! request headers; they send CORS headers so a webview can use them directly.
-//! Audio is served by tower-http's `ServeFile` (Range support, 64 KiB chunked
-//! reads); a thin body wrapper aborts in-flight streams as soon as the paired
-//! phone is removed.
+//! `Authorization: Bearer <key>`. Up to two phones can be paired at once; each
+//! phone has its own key and `DELETE /pair` removes only the calling phone.
+//! The media endpoints (`/stream` and `/cover`) also accept `?key=<key>` because
+//! `<audio>` and `<img>` elements cannot set request headers; they send CORS
+//! headers so a webview can use them directly. Audio is served by tower-http's
+//! `ServeFile` (Range support, 64 KiB chunked reads); a thin body wrapper aborts
+//! an in-flight stream as soon as the phone that opened it is removed.
 
 use crate::core::{Core, UnpairError};
 use crate::library::{read_cover, CoverData};
@@ -15,7 +16,7 @@ use crate::model::{
     SERVER_NAME, SERVER_VERSION,
 };
 use crate::net::is_allowed_peer;
-use crate::pairing::PairError;
+use crate::pairing::{PairError, MAX_PAIRED_DEVICES};
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
@@ -309,7 +310,9 @@ async fn pair(
         Err(PairError::AlreadyPaired) => ApiError::new(
             StatusCode::CONFLICT,
             "already_paired",
-            "This server is already paired with a phone. Remove the phone before pairing another.",
+            format!(
+                "This server is already paired with {MAX_PAIRED_DEVICES} phones. Remove a phone before pairing another."
+            ),
         )
         .into_response(),
         Err(PairError::WrongCode) => ApiError::new(

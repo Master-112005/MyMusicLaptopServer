@@ -106,17 +106,7 @@
 
     <!-- PAIRED · home ---------------------------------------------------->
     <section class="stack" id="homeView" hidden>
-      <div class="card phone-card home-phone">
-        <span class="avatar" id="homeAvatar">P</span>
-        <div class="phone-copy">
-          <span class="label">CONNECTED PHONE</span>
-          <strong id="homeDeviceName">Phone</strong>
-          <small class="inline-status"><span class="status-dot tone-green" id="homeDeviceDot"></span><span id="homeDeviceSub">Connected</span></small>
-        </div>
-        <button class="icon-button danger" id="homeRemoveBtn" type="button" title="Remove phone" aria-label="Remove phone">
-          <svg viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.8h5V7m-7.5 0 .8 11.8a2 2 0 0 0 2 1.9h4.4a2 2 0 0 0 2-1.9L17 7M10 11v5.5M14 11v5.5"/></svg>
-        </button>
-      </div>
+      <div class="phone-list" id="homePhones"></div>
 
       <div class="card songs-card">
         <div class="songs-head">
@@ -320,6 +310,7 @@
         <div class="detail-row"><span>Port</span><code id="detailPort">8080</code></div>
         <div class="detail-row"><span>Wi-Fi address</span><code id="detailLan">Not detected</code></div>
         <div class="detail-row"><span>Tailscale address</span><code id="detailTailscale">Not detected</code></div>
+        <div class="detail-row"><span>Paired phones</span><code id="detailPairedPhones">None</code></div>
         <div class="detail-row"><span>App data</span><code id="detailAppData">—</code></div>
         <div class="detail-row"><span>Local data</span><code id="detailLocalData">—</code></div>
         <div class="detail-row"><span>Helper</span><code id="detailHelper">—</code></div>
@@ -335,7 +326,7 @@
   <div class="modal card">
     <div class="modal-icon"><svg viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.8h5V7m-7.5 0 .8 11.8a2 2 0 0 0 2 1.9h4.4a2 2 0 0 0 2-1.9L17 7M10 11v5.5M14 11v5.5"/></svg></div>
     <h3 id="confirmRemoveTitle">Remove this phone?</h3>
-    <p><strong id="confirmRemoveName">Phone</strong> will be signed out immediately, its active streams will stop, and a new pairing code will be created.</p>
+    <p><strong id="confirmRemoveName">Phone</strong> will be signed out immediately and its active streams will stop. Any other paired phone stays connected, and a new pairing code will be created.</p>
     <div class="modal-actions">
       <button class="btn btn-ghost" id="confirmCancelBtn" type="button">Cancel</button>
       <button class="btn btn-danger" id="confirmRemoveBtn" type="button">Remove phone</button>
@@ -349,7 +340,7 @@
     <div class="modal-icon update-tone"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v8m0 0 3-3m-3 3-3-3M7.5 19.5h9"/></svg></div>
     <span class="update-kicker" id="updatePromptKicker">Update available</span>
     <h3 id="updatePromptTitle">A new MyMusicServer is ready</h3>
-    <p><strong id="updatePromptVersion">v0.3.0</strong></p>
+    <p><strong id="updatePromptVersion">v0.4.0</strong></p>
     <p id="updatePromptDetail">Download it now and keep using MyMusicServer while it downloads. You can also get it later from Settings.</p>
     <span class="update-current" id="updatePromptCurrent"></span>
     <div class="modal-actions">

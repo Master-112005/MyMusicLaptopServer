@@ -2,8 +2,8 @@
 
 MyMusicServer is a small music server for Windows with a desktop window. You pick a
 folder of music on your laptop, it scans the songs, shows a 6-digit pairing code
-and a QR code, and then streams your library to **one** paired phone over your
-home Wi-Fi or, through Tailscale, from anywhere.
+and a QR code, and then streams your library to **up to two** paired phones over
+your home Wi-Fi or, through Tailscale, from anywhere.
 
 - Single windowed `MyMusicServer.exe`, no console window, no services. It runs
   as-is, and an optional MyPlayer-style installer is also built for Start-menu
@@ -16,11 +16,12 @@ home Wi-Fi or, through Tailscale, from anywhere.
 - This repository contains the **server only**. The phone app is a separate
   client that speaks the HTTP API described below.
 - **Renamed from HomeTunes in 0.2.0; Settings and in-app updates arrived in
-  0.3.0.** Existing settings, pairing and built-in Tailscale state in
-  `%APPDATA%\HomeTunes` and `%LOCALAPPDATA%\HomeTunes` are migrated
-  automatically to `%APPDATA%\MyMusicServer` and
-  `%LOCALAPPDATA%\MyMusicServer` on first launch. The phone app contract is
-  unchanged: `hometunes://pair?...` links and the `/api/v1` API still work.
+  0.3.0; two-phone pairing arrived in 0.4.0.** Existing settings, pairing and
+  built-in Tailscale state in `%APPDATA%\HomeTunes` and
+  `%LOCALAPPDATA%\HomeTunes` are migrated automatically to
+  `%APPDATA%\MyMusicServer` and `%LOCALAPPDATA%\MyMusicServer` on first launch.
+  The phone app contract is unchanged: `hometunes://pair?...` links and the
+  `/api/v1` API still work.
 - The server listens only on private LAN and Tailscale addresses, accepts only
   private LAN / Tailscale / localhost clients, and never touches your music
   files (they are only ever read).
@@ -97,7 +98,7 @@ too. The output is:
 
 ```
 dist\MyMusicServer.exe               portable app
-dist\MyMusicServer-Setup-0.3.0.exe   installer (versioned like MyPlayer-Setup-<version>.exe)
+dist\MyMusicServer-Setup-0.4.0.exe   installer (versioned like MyPlayer-Setup-<version>.exe)
 ```
 
 The installer mirrors MyPlayer's assisted setup: choose **Only for me** (default,
@@ -123,14 +124,14 @@ Run the automated tests:
 cargo test
 ```
 
-The suite has 69 tests (31 unit tests, 18 API tests, 4 backend/lifecycle tests,
+The suite has 74 tests (33 unit tests, 19 API tests, 6 backend/lifecycle tests,
 13 library tests, 3 built-in Tailscale backend tests) and covers, among other
-things: pairing and key hashing, the one-client limit (including simultaneous
-pairing attempts), the 5-attempt lockout and code rotation, unauthenticated
-access, search (accents, case, partial words, non-Latin scripts, ranking,
-10,000-song performance), Range requests (200 / 206 / 416), concurrent streams,
-stream cancellation when the phone is removed, rescanning while running, peer
-allowlisting, Tailscale/LAN address selection, live built-in Tailscale
+things: pairing and key hashing, the two-phone limit (including simultaneous
+pairing attempts and per-phone removal), the 5-attempt lockout and code rotation,
+unauthenticated access, search (accents, case, partial words, non-Latin scripts,
+ranking, 10,000-song performance), Range requests (200 / 206 / 416), concurrent
+streams, stream cancellation when a phone is removed, rescanning while running,
+peer allowlisting, Tailscale/LAN address selection, live built-in Tailscale
 address switching and sign-out, the loopback forwarder, and the
 start/stop/restore lifecycle. The integration tests spin up real servers on
 loopback ports and use a small fixture library in `tests\fixtures`.
@@ -156,14 +157,14 @@ bar has a **Settings** gear button beside the minimize button. All remaining
 server details live there: **Music folder**, **Remote · Tailscale**,
 **Connections** (only **Anywhere (Tailscale)**), **Port**, **Refresh network**,
 an **Application update** card and a **Server details** card with version,
-folder, library counts, network addresses and storage paths. To go back, press
-**Done**, the gear again, or `Esc`.
+folder, library counts, network addresses, paired phones and storage paths. To
+go back, press **Done**, the gear again, or `Esc`.
 
 Before the server starts, the main window shows a short summary card with the
 chosen folder, song count, **Start server** and **Server settings**. After
 starting, the QR code and the phone status appear at the top. After pairing,
-the window opens **Home** with the connected phone's name and the number of
-songs found in its folder.
+the window opens **Home** with a card for each connected phone (up to two) and
+the number of songs found in its folder.
 
 1. **Start `MyMusicServer.exe`.**
 2. **Music folder.** Open **Settings** (gear in the title bar or **Server
@@ -200,21 +201,26 @@ songs found in its folder.
    - After **Start server**, the QR code appears at the top, with the phone
      status card below it. The 6-digit pairing code is shown under the QR code
      (the URI it encodes is `hometunes://pair?host=<ip>&port=<port>&code=<code>`).
-   - Enter the code (or scan the QR code) in the MyMusicServer phone app. The
-     first phone that sends the right code pairs and receives a random 256-bit
-     key. Every other phone is refused with `409 already_paired`, including
-     simultaneous attempts.
-   - After pairing, the window opens **Home**, showing the phone name as
-     connected and the number of songs found in the folder. **Rescan** picks
-     up added or removed songs even while the server is running;
+   - Enter the code (or scan the QR code) in the MyMusicServer phone app. Up
+     to two phones can pair at once; each successful pairing receives its own
+     random 256-bit key, and the code rotates for the next phone. Once both
+     slots are full, every further `POST /pair` is refused with
+     `409 already_paired`, including simultaneous attempts; using one code
+     concurrently can pair only one new phone.
+   - After pairing, the window opens **Home**, showing one connected-phone card
+     per paired phone and the number of songs found in the folder. **Rescan**
+     picks up added or removed songs even while the server is running;
      `library_version` only increases when the library content actually
      changed. Files that could not be read are reported below the song count.
-   - The trash button on the phone card opens a **Remove phone** confirmation.
-     Removing the phone invalidates its key immediately, cuts any stream that
-     is still downloading, saves the change and creates a fresh pairing code.
+   - The trash button on a phone's card opens a **Remove phone** confirmation
+     for that phone. Removing it invalidates only its key immediately, cuts any
+     stream that phone is still downloading, leaves the other paired phone
+     connected, saves the change and creates a fresh pairing code. Removing the
+     last phone returns the window to the pairing view.
    - After 5 wrong codes, pairing is paused for 60 seconds, the code is rotated,
-     and the card shows a live countdown. During the pause every attempt is
-     refused with `429 too_many_attempts`.
+     and the card shows a live countdown. While a slot is free, every attempt
+     during the pause is refused with `429 too_many_attempts`; when both slots
+     are already full, pairing attempts return `409 already_paired` first.
 8. **Updates.** Release builds check the latest GitHub Release a few seconds
    after launch, and **Check for updates** in **Settings → Application update**
    checks manually. The card shows installed/latest versions, download progress
@@ -240,11 +246,15 @@ Settings live in:
 ```
 
 They are written atomically (temp file + rename) and restored on the next
-launch: the **music folder**, the **port**, the **pairing** (phone name and
-the SHA-256 hash of its key, never the key itself), and the **built-in
-Tailscale** on/off switch. The pairing code is never written to disk, and
-neither codes nor keys are ever logged. The connection mode is not saved; it
-is chosen again from the addresses found at launch.
+launch: the **music folder**, the **port**, the **pairing** (each paired
+phone's name and the SHA-256 hash of its key, never the key itself), and the
+**built-in Tailscale** on/off switch. In the file, paired phones are stored as
+`pairing.devices` entries containing `device_name` and `key_hash`; settings
+written by older single-phone versions are migrated into that list on load and
+the legacy top-level fields are omitted on the next save. The pairing code is
+never written to disk, and neither codes nor keys are ever logged. The
+connection mode is not saved; it is chosen again from the addresses found at
+launch.
 
 Built-in Tailscale keeps its node identity (machine key, node preferences and
 a small signed-in marker) separately in `%APPDATA%\MyMusicServer\tailscale`, and
@@ -255,12 +265,12 @@ folder. Deleting it manually has the same effect as signing out.
 On first launch after upgrading from HomeTunes, an existing
 `%APPDATA%\HomeTunes` folder is moved to `%APPDATA%\MyMusicServer` (and
 `%LOCALAPPDATA%\HomeTunes` to `%LOCALAPPDATA%\MyMusicServer`) so your saved
-folder, paired phone and Tailscale identity carry over automatically. A folder
+folder, paired phones and Tailscale identity carry over automatically. A folder
 that already exists under `MyMusicServer` is never overwritten.
 
 A damaged or unreadable settings file never prevents startup – MyMusicServer falls
 back to defaults (no folder, port 8080, unpaired). Delete the file to reset
-everything, including the paired phone.
+everything, including every paired phone.
 
 ### Music library rules
 
@@ -369,7 +379,7 @@ Every error has this shape:
 | `bad_request` | 400 | Invalid JSON body, bad `device_name`, or non-numeric `offset`/`limit`. |
 | `unauthorized` | 401 | Missing, invalid, or revoked API key. Also sent as `invalid_code` for a wrong pairing code. The response carries `WWW-Authenticate: Bearer`. |
 | `invalid_code` | 401 | Wrong pairing code (counts towards the lockout). |
-| `already_paired` | 409 | A phone is already paired. |
+| `already_paired` | 409 | Both phone slots are occupied (two phones already paired). |
 | `too_many_attempts` | 429 | Pairing is locked after 5 wrong codes. Carries `Retry-After: <seconds>`. |
 | `not_found` | 404 | Unknown endpoint or unknown song ID. |
 | `cover_not_found` | 404 | The song has no embedded cover art. |
@@ -390,8 +400,8 @@ Authorization: Bearer <key>
 ```
 
 The key is returned once by `POST /pair`: 64 hex characters (32 random bytes,
-256 bits). The server stores only its SHA-256 hash. Losing the key or removing
-the phone means pairing again.
+256 bits). The server stores only its SHA-256 hash for each paired phone.
+Losing a key or removing that phone means pairing it again.
 
 The media endpoints (`GET /api/v1/songs/{id}/stream` and
 `GET /api/v1/songs/{id}/cover`) also accept the same key as `?key=<key>`.
@@ -407,23 +417,25 @@ exactly like a header key.
 
 | Method and path | Auth | Result |
 | --- | --- | --- |
-| `GET /api/v1/status` | none | `200 {"name":"MyMusicServer","version":"0.3.0","paired":false}` |
+| `GET /api/v1/status` | none | `200 {"name":"MyMusicServer","version":"0.4.0","paired":false}` |
 | `POST /api/v1/pair` | none | Body `{"code":"123456","device_name":"Pixel 9"}`. `200 {"key":"<64 hex>"}` on success. Errors: `401 invalid_code`, `409 already_paired`, `429 too_many_attempts`, `400 bad_request`, `500 storage_error`. |
-| `DELETE /api/v1/pair` | key | Client self-unpair. `200 {"ok":true}`. The key is invalidated at once and a new pairing code is generated. |
+| `DELETE /api/v1/pair` | key | Client self-unpair. `200 {"ok":true}`. Only the calling phone's key is invalidated at once; any other paired phone stays connected, and a new pairing code is generated. |
 | `GET /api/v1/songs?offset=0&limit=100` | key | `200 {"total":4,"library_version":1,"songs":[ … ]}` |
 | `GET /api/v1/search?q=…&offset=0&limit=100` | key | Same shape as `/songs`. Without `q` (or with an empty `q`) it lists the library in normal order. |
 | `GET /api/v1/songs/{id}/stream` | key or `?key=` | The audio file. Supports `HEAD`, `Range`, conditional requests, and CORS for direct media playback. |
 | `GET /api/v1/songs/{id}/cover?size=N` | key or `?key=` | Embedded cover art (`200`, `Content-Type: image/jpeg` or `image/png`), or `404 cover_not_found`. Optional `size=N` (clamped to 64–1024) returns a smaller JPEG for large covers; small or undecodable covers are sent unchanged. Supports CORS. |
 
 **Pairing rules.** `code` is trimmed; `device_name` is trimmed, control
-characters are stripped, and it must be 1–80 characters. The first phone with
-the right code pairs; while a phone is paired every `POST /pair` returns
+characters are stripped, and it must be 1–80 characters. Up to two phones can
+be paired at once; each successful pairing gets its own key and rotates the
+pairing code. Once both slots are full, every `POST /pair` returns
 `409 already_paired`. The 5th consecutive wrong code returns `401
-invalid_code` and starts a 60-second lockout with a newly generated code; any
-attempt during the lockout returns `429 too_many_attempts` with
-`Retry-After`, even with the correct code. After the lockout ends, the phone
-must use the new code shown in the window. A successful pairing or
-`Remove Phone` resets the attempt counter.
+invalid_code` and starts a 60-second lockout with a newly generated code; while
+a slot is free, any attempt during the lockout returns `429 too_many_attempts`
+with `Retry-After`, even with the correct code. After the lockout ends, the
+phone must use the new code shown in the window. A successful pairing,
+`DELETE /pair`, removing one phone, or removing all phones resets the attempt
+counter and rotates the code.
 
 **Paging.** `offset` defaults to `0`, `limit` defaults to `100` and is clamped
 to `1000`. Non-numeric values return `400 bad_request`. `total` is the number
@@ -487,8 +499,9 @@ these stable IDs and album fields.
   `Access-Control-Allow-Origin: *`, expose `Content-Length`, `Content-Range`,
   `Accept-Ranges` and `Content-Type`, and answer `OPTIONS` with `204` so an
   Android WebView can stream and seek without a CORS failure.
-- Removing the phone (or `DELETE /pair`) changes the pairing epoch; any stream
-  still in progress is ended at the next chunk.
+- Removing a phone (or `DELETE /pair` for the calling phone) revokes only that
+  phone's key and stream epoch; any stream it still has in progress is ended
+  at the next chunk while the other paired phone's streams continue.
 
 Example response headers for a range request:
 
@@ -526,7 +539,7 @@ curl.exe -s http://10.82.3.21:8080/api/v1/status
 ```
 
 ```json
-{"name":"MyMusicServer","version":"0.3.0","paired":false}
+{"name":"MyMusicServer","version":"0.4.0","paired":false}
 ```
 
 #### 2. Pair (no key)
@@ -553,7 +566,7 @@ Already paired:
 
 ```
 HTTP/1.1 409 Conflict
-{"error":"already_paired","message":"This server is already paired with a phone. Remove the phone before pairing another."}
+{"error":"already_paired","message":"This server is already paired with 2 phones. Remove a phone before pairing another."}
 ```
 
 Locked out after 5 wrong codes:
@@ -718,9 +731,10 @@ Both return `404` with `{"error":"not_found","message":"…"}`.
   endpoint accepts a path, and directory traversal, symlinks and junctions
   that leave the folder are rejected.
 - **Secrets.** The 256-bit key is returned only in the `POST /pair` response;
-  only its SHA-256 hash is stored. The pairing code is kept in memory and
-  rotated on Remove Phone, on lockout, and on unpair. Neither codes nor keys
-  are written to logs or to the settings file.
+  only each phone's SHA-256 key hash is stored. The pairing code is kept in
+  memory and rotated whenever a phone pairs, a phone is removed or unpaired,
+  or pairing locks out. Neither codes nor keys are written to logs or to the
+  settings file.
 - **Media key in URL.** When the phone streams audio or loads cover art, the
   same key travels as `?key=<key>` on the stream/cover URL. The server never
   writes request URLs to logs or disk, and the key is only reachable on the
@@ -831,9 +845,10 @@ built-in Tailscale off falls back to it automatically.
   traffic is encrypted end to end (WireGuard) between your devices – that is
   why no HTTPS certificate is needed in Anywhere mode. Do not use Home Wi-Fi
   mode on open or untrusted Wi-Fi.
-- **One phone only.** Pairing is limited to a single phone; every other phone
-  is refused until you press **Remove phone**, which immediately revokes the
-  key and aborts in-flight streams.
+- **Up to two phones.** Pairing is limited to two phones; a third is refused
+  with `409 already_paired` until you remove one from its phone card. Removing
+  a phone immediately revokes only that phone's key and aborts its in-flight
+  streams, leaving any other paired phone connected.
 - **Pairing code.** The 6-digit code is shown only in the window. Five wrong
   attempts trigger a 60-second lockout and a new code, so the code cannot be
   brute-forced at speed. Only share the QR code or code with your own phone.
@@ -896,5 +911,5 @@ built-in Tailscale off falls back to it automatically.
 | Built-in Tailscale says the helper could not start or exited | Check `%LOCALAPPDATA%\MyMusicServer\bin\` is writable and that security software is not blocking `hometunes-tailscale-*.exe`. Press **Sign out**, then **Turn on** / **Sign in** again to restart the helper. |
 | Phone cannot reach the server at home | Same Wi-Fi network? Guest networks and AP isolation block device-to-device traffic. Allow MyMusicServer through Windows Firewall on Private networks. Check the address matches the mode shown in the window. |
 | Phone cannot reach the server away from home | Tailscale connected on both devices with the same account? Mode set to Anywhere and the QR/address uses `100.x.y.z`? Laptop awake? Firewall allows the app on the Tailscale adapter's profile? |
-| Phone was replaced or key lost | Press **Remove phone** in the window, then pair again with the new code. |
+| Phone was replaced or key lost | Press the trash button on that phone's card in **Home**, then pair again with the new code. Delete `%APPDATA%\MyMusicServer\settings.json` to remove every paired phone. |
 | App does not start after a crash or odd settings | Delete `%APPDATA%\MyMusicServer\settings.json` and start again. |
