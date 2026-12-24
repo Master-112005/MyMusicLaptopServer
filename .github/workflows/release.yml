@@ -64,7 +64,7 @@ jobs:
             $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
           }
           if (-not (Test-Path $makensis)) { throw "NSIS makensis was not found" }
-          & $makensis "/DPRODUCT_VERSION=$VERSION" installer.nsi
+          & $makensis "/DPRODUCT_VERSION=$env:VERSION" installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path "dist\MyMusicServer-Setup-$VERSION.exe")) {
             throw "The installer was not produced"
