@@ -12,7 +12,7 @@ SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "0.2.0"
+  !define PRODUCT_VERSION "0.3.0"
 !endif
 
 !define PROJECT_DIR "${__FILEDIR__}"

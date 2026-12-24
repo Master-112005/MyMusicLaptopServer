@@ -23,6 +23,7 @@
 
   let state = null;
   let connectionError = null;
+  let settingsOpen = false;
   let folderPickerOpen = false;
   let portDirty = false;
   let portError = '';
@@ -30,6 +31,9 @@
   let polling = false;
   let loadedOnce = false;
   let lastView = '';
+  let updatePromptKey = '';
+  let updatePromptMode = '';
+  let updatePromptDismissed = '';
   const pending = new Set();
   const lockout = { active: false, until: 0, total: 0 };
 
@@ -357,6 +361,216 @@
   }
 
   // ---------------------------------------------------------------------
+  // Application update
+  // ---------------------------------------------------------------------
+
+  function versionLabel(value) {
+    if (!value) return '';
+    const text = String(value);
+    return text.startsWith('v') || text.startsWith('V') ? `v${text.slice(1)}` : `v${text}`;
+  }
+
+  function paintUpdate(s) {
+    const u =
+      (s && s.update) ||
+      {
+        state: 'idle',
+        currentVersion: s ? s.version : '',
+        version: null,
+        percent: 0,
+        message: null,
+      };
+    const updateState = u.state || 'idle';
+    const current = versionLabel(u.currentVersion || (s && s.version) || '');
+    const latest = u.version ? versionLabel(u.version) : '';
+    setText('updateCurrentVersion', current || '—');
+    setText('updateLatestVersion', latest || '—');
+
+    let badgeText = 'Not checked';
+    let message = 'Check for the newest MyMusicServer release.';
+    let progressKind = 'hidden';
+    let percent = 0;
+    let showCheck = true;
+    let checkLabel = 'Check for updates';
+    let checkDisabled = false;
+    let showDownload = false;
+    let downloadLabel = 'Download update';
+    let downloadDisabled = false;
+    let showInstall = false;
+    let installLabel = 'Restart & install';
+    let installDisabled = false;
+
+    switch (updateState) {
+      case 'checking':
+        badgeText = 'Checking…';
+        message = 'Checking for updates…';
+        progressKind = 'indeterminate';
+        checkLabel = 'Checking…';
+        checkDisabled = true;
+        break;
+      case 'available':
+        badgeText = 'Update available';
+        message = u.message || `${latest || 'A new version'} is available.`;
+        showCheck = false;
+        showDownload = true;
+        break;
+      case 'downloading':
+        badgeText = 'Downloading…';
+        percent = Number.isFinite(Number(u.percent))
+          ? Math.max(0, Math.min(100, Number(u.percent)))
+          : 0;
+        progressKind = 'percent';
+        message = `${latest || 'Update'} — ${Math.round(percent)}% downloaded.`;
+        showCheck = false;
+        showDownload = true;
+        downloadLabel = `Downloading ${Math.round(percent)}%`;
+        downloadDisabled = true;
+        break;
+      case 'ready':
+        badgeText = 'Ready to install';
+        message =
+          u.message || `${latest || 'Update'} is ready. Restart MyMusicServer to finish installing.`;
+        progressKind = 'percent';
+        percent = 100;
+        showCheck = false;
+        showInstall = true;
+        break;
+      case 'installing':
+        badgeText = 'Installing…';
+        message = 'Restarting MyMusicServer to install the update…';
+        progressKind = 'percent';
+        percent = 100;
+        showCheck = false;
+        showInstall = true;
+        installLabel = 'Restarting…';
+        installDisabled = true;
+        break;
+      case 'current':
+        badgeText = 'Up to date';
+        message = u.message || `You're up to date (${current || latest}).`;
+        showCheck = true;
+        break;
+      case 'error':
+        badgeText = 'Update check failed';
+        message = u.message || "Couldn't check for updates. Check your connection and try again.";
+        showCheck = true;
+        checkLabel = 'Try again';
+        break;
+      case 'dev':
+        badgeText = 'Release builds only';
+        message = u.message || 'Updates are only available in the release build.';
+        showCheck = true;
+        break;
+      default:
+        break;
+    }
+
+    setText('updateStateBadge', badgeText);
+    setText('updateStatus', message);
+    setText('checkUpdateLabel', checkLabel);
+    setText('downloadUpdateLabel', downloadLabel);
+    setText('installUpdateLabel', installLabel);
+
+    const checkBtn = $('checkUpdateBtn');
+    const downloadBtn = $('downloadUpdateBtn');
+    const installBtn = $('installUpdateBtn');
+    checkBtn.hidden = !showCheck;
+    downloadBtn.hidden = !showDownload;
+    installBtn.hidden = !showInstall;
+    checkBtn.disabled = checkDisabled || pending.has('check_update');
+    downloadBtn.disabled = downloadDisabled || pending.has('download_update');
+    installBtn.disabled = installDisabled || pending.has('install_update');
+
+    const progress = $('updateProgress');
+    const fill = $('updateProgressFill');
+    progress.hidden = progressKind === 'hidden';
+    progress.classList.toggle('indeterminate', progressKind === 'indeterminate');
+    if (progressKind === 'percent') {
+      fill.style.width = `${Math.round(percent)}%`;
+      progress.setAttribute('aria-valuenow', String(Math.round(percent)));
+    } else {
+      fill.style.width = progressKind === 'indeterminate' ? '' : '0%';
+      progress.removeAttribute('aria-valuenow');
+    }
+  }
+
+  function hideUpdatePrompt(markDismissed) {
+    if (markDismissed && updatePromptKey) updatePromptDismissed = updatePromptKey;
+    $('updatePrompt').hidden = true;
+    updatePromptKey = '';
+    updatePromptMode = '';
+  }
+
+  function showUpdatePrompt(mode, version, currentVersion, key) {
+    const ready = mode === 'install';
+    updatePromptKey = key;
+    updatePromptMode = mode;
+    setText('updatePromptKicker', ready ? 'Update ready' : 'Update available');
+    setText('updatePromptTitle', ready ? 'Restart to finish updating' : 'A new MyMusicServer is ready');
+    setText('updatePromptVersion', versionLabel(version));
+    setText(
+      'updatePromptDetail',
+      ready
+        ? 'The download is finished. Restart MyMusicServer now to install the update — it only takes a few seconds.'
+        : 'Download it now and keep using MyMusicServer while it downloads. You can also get it later from Settings.'
+    );
+    setText('updatePromptCurrent', currentVersion ? `Installed ${versionLabel(currentVersion)}` : '');
+    setText('updateNowBtn', ready ? 'Restart & install' : 'Download now');
+    $('updatePrompt').hidden = false;
+    $('updateNowBtn').focus();
+  }
+
+  function maybePromptUpdate(s) {
+    const u = s && s.update;
+    if (!u) return;
+    const updateState = u.state || 'idle';
+    if (updateState !== 'available' && updateState !== 'ready') return;
+    const mode = updateState === 'ready' ? 'install' : 'download';
+    const key = `${mode}:${u.version || ''}`;
+    if (updatePromptDismissed === key) return;
+    if (!$('updatePrompt').hidden) return;
+    showUpdatePrompt(mode, u.version || '', u.currentVersion || (s && s.version) || '', key);
+  }
+
+  async function acceptUpdatePrompt(button) {
+    const mode = updatePromptMode;
+    hideUpdatePrompt(true);
+    if (mode === 'install') {
+      const ok = await runAction(button, 'install_update');
+      if (ok) window.ipc?.postMessage('update_install');
+      return;
+    }
+    const ok = await runAction(button, 'download_update');
+    if (ok) await poll();
+  }
+
+  async function checkForUpdates(button) {
+    const ok = await runAction(button, 'check_update');
+    if (!ok) {
+      await poll();
+      return;
+    }
+    await poll();
+    const u = state && state.update;
+    if (!u) return;
+    if (u.state === 'current') {
+      toast(`You're up to date (${versionLabel(u.version || u.currentVersion)}).`, 'success');
+    } else if (u.state === 'available') {
+      toast(`MyMusicServer ${versionLabel(u.version)} is available.`, 'info');
+    }
+  }
+
+  async function downloadUpdate(button) {
+    const ok = await runAction(button, 'download_update');
+    if (ok) await poll();
+  }
+
+  async function installUpdate(button) {
+    const ok = await runAction(button, 'install_update');
+    if (ok) window.ipc?.postMessage('update_install');
+  }
+
+  // ---------------------------------------------------------------------
   // Actions
   // ---------------------------------------------------------------------
 
@@ -499,17 +713,25 @@
     const folder = s.folder || null;
     const hasAddress = Boolean(s.connection.serverUrl);
     const view = !running ? 'setup' : device ? 'home' : 'pair';
+    const shownView = settingsOpen ? 'settings' : view;
 
     document.body.dataset.status = s.status || 'stopped';
-    document.body.dataset.view = view;
+    document.body.dataset.view = shownView;
+    document.body.dataset.settings = settingsOpen ? 'open' : 'closed';
 
     // View switching ---------------------------------------------------
-    setHidden('pairView', view !== 'pair');
-    setHidden('homeView', view !== 'home');
-    setHidden('setupView', view === 'home');
+    setHidden('pairView', shownView !== 'pair');
+    setHidden('homeView', shownView !== 'home');
+    setHidden('setupView', shownView !== 'setup');
+    setHidden('settingsView', shownView !== 'settings');
 
-    if (view !== lastView) {
-      lastView = view;
+    const settingsBtn = $('settingsBtn');
+    settingsBtn.setAttribute('aria-pressed', settingsOpen ? 'true' : 'false');
+    settingsBtn.classList.toggle('is-active', settingsOpen);
+    settingsBtn.title = settingsOpen ? 'Close settings' : 'Settings';
+
+    if (shownView !== lastView) {
+      lastView = shownView;
       const content = $('content');
       if (content) content.scrollTop = 0;
     }
@@ -542,20 +764,10 @@
     );
     setTone($('homeDeviceDot'), 'green');
     setText('homeSongCount', numberFormat.format(s.library.songs));
-    setText('homeSongLabel', s.library.songs === 1 ? 'song found in your folder' : 'songs found in your folder');
-    setText('homeFolder', folder || 'No folder chosen yet');
-    $('homeFolder').title = folder || '';
     const skipped = Number(s.library.skipped) || 0;
-    setHidden('homeSkipped', skipped <= 0);
-    if (skipped > 0) {
-      setText(
-        'homeSkipped',
-        `${numberFormat.format(skipped)} file${skipped === 1 ? '' : 's'} skipped because ${
-          skipped === 1 ? 'it could not' : 'they could not'
-        } be read.`
-      );
-    }
-    $('homeRescanBtn').disabled = scanning || !folder || !running || pending.has('rescan');
+    setText('homeSongLabel', s.library.songs === 1 ? 'song found in your folder' : 'songs found in your folder');
+    const homeRescanBtn = $('homeRescanBtn');
+    homeRescanBtn.disabled = scanning || !folder || !running || pending.has('rescan');
     setText('homeRescanLabel', scanning ? 'Scanning…' : 'Rescan');
     $('homeStopBtn').disabled = scanning || pending.has('stop') || pending.has('start');
 
@@ -661,6 +873,43 @@
     );
     $('refreshBtn').disabled = running || pending.has('refresh_network');
 
+    // Stopped summary --------------------------------------------------
+    setText('stoppedFolder', folder || 'No folder chosen yet');
+    $('stoppedFolder').classList.toggle('is-empty', !folder);
+    $('stoppedFolder').title = folder || '';
+    setText('stoppedBadge', scanning ? 'Scanning…' : folder ? 'Ready' : 'Setup needed');
+    setText(
+      'stoppedHint',
+      scanning
+        ? 'Scanning your music folder…'
+        : folder
+          ? `${numberFormat.format(s.library.songs)} ${
+              s.library.songs === 1 ? 'song' : 'songs'
+            } found in your folder. Open Settings for folder, port and Tailscale details.`
+          : 'Open Settings to choose your music folder, port and Tailscale.'
+    );
+
+    // Settings · Details -----------------------------------------------
+    setText('detailPhase', s.statusLabel || s.status || 'Stopped');
+    setText('detailFolder', folder || 'Not chosen');
+    setText(
+      'detailLibrary',
+      `${numberFormat.format(s.library.songs)} ${s.library.songs === 1 ? 'song' : 'songs'}${
+        skipped > 0 ? ` · ${numberFormat.format(skipped)} skipped` : ''
+      }`
+    );
+    setText('detailVersion', s.version || '—');
+    setText('detailPort', s.port);
+    setText('detailLan', s.network.lanIp || 'Not detected');
+    setText('detailTailscale', s.network.tailscaleIp || 'Not detected');
+    setText('detailAppData', s.storage.appDataDir || '—');
+    setText('detailLocalData', s.storage.localDataDir || '—');
+    setText('detailHelper', s.storage.helperDir || '—');
+
+    // Settings · Application update ------------------------------------
+    paintUpdate(s);
+    maybePromptUpdate(s);
+
     // Error banner, lockout, QR and port -------------------------------
     renderErrorBanner();
     syncLockout(s.pairing.lockoutRemainingMs);
@@ -678,7 +927,17 @@
   // Event wiring
   // ---------------------------------------------------------------------
 
+  function setSettingsOpen(open) {
+    settingsOpen = Boolean(open);
+    if (state) applyState(state);
+  }
+
   function wire() {
+    // Settings
+    $('settingsBtn').addEventListener('click', () => setSettingsOpen(!settingsOpen));
+    $('settingsDoneBtn').addEventListener('click', () => setSettingsOpen(false));
+    $('openSettingsBtn').addEventListener('click', () => setSettingsOpen(true));
+
     // Server lifecycle
     $('startBtn').addEventListener('click', (e) => toggleServer(e.currentTarget));
     $('homeStopBtn').addEventListener('click', (e) => toggleServer(e.currentTarget));
@@ -740,10 +999,25 @@
     // Error dismiss
     $('errorDismissBtn').addEventListener('click', dismissError);
 
-    // Escape closes the confirm dialog
+    // Application update
+    $('checkUpdateBtn').addEventListener('click', (e) => checkForUpdates(e.currentTarget));
+    $('downloadUpdateBtn').addEventListener('click', (e) => downloadUpdate(e.currentTarget));
+    $('installUpdateBtn').addEventListener('click', (e) => installUpdate(e.currentTarget));
+    $('updateLaterBtn').addEventListener('click', () => hideUpdatePrompt(true));
+    $('updateNowBtn').addEventListener('click', (e) => acceptUpdatePrompt(e.currentTarget));
+    $('updatePrompt').addEventListener('click', (event) => {
+      if (event.target === $('updatePrompt')) hideUpdatePrompt(true);
+    });
+
+    // Escape closes the update prompt, the confirm dialog or settings
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && !$('confirmRemove').hidden) {
+      if (event.key !== 'Escape') return;
+      if (!$('updatePrompt').hidden) {
+        hideUpdatePrompt(true);
+      } else if (!$('confirmRemove').hidden) {
         closeRemoveModal();
+      } else if (settingsOpen) {
+        setSettingsOpen(false);
       }
     });
   }
@@ -761,7 +1035,7 @@
 // Frameless window: drag, minimize and close are handled by the Rust shell.
 document.getElementById('winbar').addEventListener('mousedown', (event) => {
   if (event.button !== 0) return;
-  const button = event.target.closest('[data-win]');
+  const button = event.target.closest('[data-win], #settingsBtn');
   if (!button) window.ipc?.postMessage('drag');
 });
 document.querySelectorAll('[data-win]').forEach((button) =>

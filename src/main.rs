@@ -90,7 +90,7 @@ fn run() -> Result<(), String> {
                     let _ = window.drag_window();
                 }
                 "min" => window.set_minimized(true),
-                "close" => close = true,
+                "close" | "update_install" => close = true,
                 _ => {}
             }
         }

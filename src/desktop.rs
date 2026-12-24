@@ -10,6 +10,7 @@
 use crate::backend::{whole_seconds_remaining, Backend, Phase, ServerStatus, ViewState};
 use crate::net::{self, AccessMode};
 use crate::tailscale::{open_auth_url, TailscaleStatus};
+use crate::updater::Updater;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -21,6 +22,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const STYLES_CSS: &str = include_str!("../ui/styles.css");
@@ -46,6 +48,7 @@ impl ControlServer {
 struct DesktopState {
     backend: Weak<Backend>,
     token: String,
+    updater: Arc<Updater>,
 }
 
 #[derive(Deserialize)]
@@ -83,9 +86,11 @@ pub fn start_control_server(backend: Weak<Backend>) -> Result<ControlServer, Str
     let mut token_bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut token_bytes);
     let token = hex::encode(token_bytes);
+    let updater = Arc::new(Updater::new());
     let state = DesktopState {
         backend,
         token: token.clone(),
+        updater: updater.clone(),
     };
 
     std::thread::Builder::new()
@@ -102,6 +107,13 @@ pub fn start_control_server(backend: Weak<Backend>) -> Result<ControlServer, Str
                 let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else {
                     return;
                 };
+                if updater.enabled() {
+                    let auto = updater.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                        let _ = auto.check(false).await;
+                    });
+                }
                 let _ = axum::serve(listener, router(state)).await;
             });
         })
@@ -216,7 +228,7 @@ async fn state_handler(State(state): State<DesktopState>, headers: HeaderMap) ->
     let Ok(backend) = upgrade_backend(&state) else {
         return error_json(StatusCode::SERVICE_UNAVAILABLE, "The server is shutting down.");
     };
-    ok_json(state_json(&backend))
+    ok_json(state_json(&backend, &state.updater))
 }
 
 async fn pairing_svg(
@@ -426,7 +438,7 @@ fn connection_copy(
     )
 }
 
-fn state_json(backend: &Backend) -> Value {
+fn state_json(backend: &Backend, updater: &Updater) -> Value {
     let view = backend.snapshot();
     let status = backend.status();
     let core = backend.core();
@@ -535,6 +547,7 @@ fn state_json(backend: &Backend) -> Value {
             "localDataDir": crate::settings::local_data_dir().display().to_string(),
             "helperDir": crate::settings::local_data_dir().join("bin").display().to_string(),
         },
+        "update": updater.status_json(),
     })
 }
 
@@ -647,6 +660,18 @@ async fn action_handler(
                 Err(message) => error_json(StatusCode::BAD_REQUEST, message),
             }
         }
+        "check_update" => match state.updater.check(true).await {
+            Ok(()) => ok_json(json!({ "ok": true })),
+            Err(message) => error_json(StatusCode::BAD_GATEWAY, message),
+        },
+        "download_update" => match state.updater.start_download().await {
+            Ok(()) => ok_json(json!({ "ok": true })),
+            Err(message) => error_json(StatusCode::BAD_REQUEST, message),
+        },
+        "install_update" => match state.updater.prepare_install() {
+            Ok(()) => ok_json(json!({ "ok": true })),
+            Err(message) => error_json(StatusCode::BAD_REQUEST, message),
+        },
         other => error_json(
             StatusCode::BAD_REQUEST,
             format!("Unknown action: {other}"),

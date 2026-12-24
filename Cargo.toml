@@ -1,6 +1,6 @@
 [package]
 name = "mymusicserver"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "MyMusicServer - a small Windows music server for one paired phone on the local network"
 license = "MIT"
@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8.9", features = ["json"] }
 bytes = "1"
+futures-util = "0.3"
 hex = "0.4"
 http = "1"
 http-body = "1"
@@ -24,6 +25,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 lofty = "0.26.0"
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 rfd = "0.18.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

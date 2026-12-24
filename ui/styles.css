@@ -1081,3 +1081,119 @@ svg {
 .btn-danger:hover:not(:disabled) {
   background: rgba(248, 113, 113, 0.26);
 }
+
+/* Settings ------------------------------------------------------------- */
+.icon-button.is-active {
+  border-color: var(--line);
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 3px 0;
+}
+
+.settings-head h2 {
+  margin-top: 1px;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: 0.1px;
+}
+
+.detail-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 17px;
+}
+
+.detail-row span {
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.detail-row code {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 10px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+/* Application update --------------------------------------------------- */
+.update-progress {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: var(--fill-soft);
+}
+
+.update-progress span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #d4d4d4, #ffffff);
+  transition: width 0.18s ease;
+}
+
+.update-progress.indeterminate span {
+  width: 38%;
+  animation: update-indeterminate 1.15s ease-in-out infinite;
+}
+
+@keyframes update-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.update-status {
+  margin: 0;
+  min-height: 15px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.update-kicker {
+  display: block;
+  color: var(--faint);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+}
+
+.update-current {
+  display: block;
+  margin-top: 5px;
+  color: var(--faint);
+  font-size: 9.5px;
+}
+
+.update-modal .modal-icon.update-tone {
+  background: var(--on);
+  color: var(--ink);
+}
+
+.update-modal .modal-icon svg {
+  width: 20px;
+  height: 20px;
+}

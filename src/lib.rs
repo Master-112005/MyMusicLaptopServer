@@ -17,3 +17,4 @@ pub mod net;
 pub mod pairing;
 pub mod settings;
 pub mod tailscale;
+pub mod updater;

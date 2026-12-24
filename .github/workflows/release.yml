@@ -1,0 +1,138 @@
+name: Windows Server
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-server-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows build and release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Read the app version
+        id: version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $line) { throw "Could not read the package version from Cargo.toml" }
+          $version = $line.Matches[0].Groups[1].Value
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version: $version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      - name: Build release app
+        run: cargo build --release --locked
+
+      - name: Build NSIS installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\MyMusicServer.exe dist\MyMusicServer.exe -Force
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) {
+            $candidate = 'C:\Program Files (x86)\NSIS\makensis.exe'
+            if (Test-Path $candidate) {
+              $makensis = $candidate
+            }
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          if (-not (Test-Path $makensis)) { throw "NSIS makensis was not found" }
+          & $makensis "/DPRODUCT_VERSION=$VERSION" installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path "dist\MyMusicServer-Setup-$VERSION.exe")) {
+            throw "The installer was not produced"
+          }
+
+      - name: Package release files
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exeName = "MyMusicServer-$VERSION.exe"
+          $setupName = "MyMusicServer-Setup-$VERSION.exe"
+          Copy-Item target\release\MyMusicServer.exe "dist\$exeName" -Force
+          $hash = (Get-FileHash "dist\$exeName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupHash = (Get-FileHash "dist\$setupName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $repo = $env:GITHUB_REPOSITORY
+          $notes = (git log --pretty=format:'- %s' -15) -join "`n"
+          $publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          $manifest = [ordered]@{
+            version = $env:VERSION
+            exe = $exeName
+            exeUrl = "https://github.com/$repo/releases/download/v$($env:VERSION)/$exeName"
+            sha256 = $hash
+            installer = $setupName
+            installerUrl = "https://github.com/$repo/releases/download/v$($env:VERSION)/$setupName"
+            installerSha256 = $setupHash
+            notes = $notes
+            publishedAt = $publishedAt
+          } | ConvertTo-Json -Depth 4
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\update.json'), $manifest + "`n", $utf8)
+          $sums = @(
+            "$hash  $exeName",
+            "$setupHash  $setupName"
+          ) -join "`n"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS.txt'), $sums + "`n", $utf8)
+          Get-ChildItem dist | Select-Object Name, Length
+          Get-Content dist\update.json
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: MyMusicServer-${{ steps.version.outputs.version }}-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish the GitHub release
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release view $env:TAG 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            "Release $env:TAG already exists. Bump the version to publish again." >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          gh release create $env:TAG `
+            "dist/MyMusicServer-$env:VERSION.exe" `
+            "dist/MyMusicServer-Setup-$env:VERSION.exe" `
+            dist/update.json `
+            dist/SHA256SUMS.txt `
+            --title "MyMusicServer $env:VERSION" `
+            --generate-notes `
+            --target $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          "Published $env:TAG." >> $env:GITHUB_STEP_SUMMARY

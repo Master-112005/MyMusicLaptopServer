@@ -27,6 +27,9 @@
       <b>MyMusicServer</b>
     </div>
     <div class="win-actions">
+      <button class="icon-button" id="settingsBtn" type="button" title="Settings" aria-label="Settings" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+      </button>
       <button class="icon-button" data-win="min" type="button" title="Minimize" aria-label="Minimize">
         <svg viewBox="0 0 24 24"><path d="M5.5 12h13"/></svg>
       </button>
@@ -127,11 +130,6 @@
             <span id="homeRescanLabel">Rescan</span>
           </button>
         </div>
-        <div class="folder-line">
-          <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z"/></svg>
-          <span class="folder-path" id="homeFolder">No folder chosen yet</span>
-        </div>
-        <div class="hint" id="homeSkipped" hidden></div>
       </div>
 
       <button class="btn btn-ghost btn-lg btn-block" id="homeStopBtn" type="button">
@@ -140,9 +138,42 @@
       </button>
     </section>
 
-    <!-- SETUP (stopped) · stays below the QR while the server runs ------->
+    <!-- SETUP (stopped) · clean summary; details live in Settings -------->
     <section class="stack" id="setupView">
-      <!-- 1 · Music folder -->
+      <div class="card section">
+        <div class="section-head">
+          <span class="label">SERVER STOPPED</span>
+          <span class="mini" id="stoppedBadge">Setup needed</span>
+        </div>
+        <div class="folder-line">
+          <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z"/></svg>
+          <span class="folder-path is-empty" id="stoppedFolder">No folder chosen yet</span>
+        </div>
+        <div class="hint" id="stoppedHint">Open Settings to choose your music folder, port and Tailscale.</div>
+        <div class="action-row">
+          <button class="btn btn-primary btn-lg" id="startBtn" type="button">
+            <svg viewBox="0 0 24 24"><use href="#i-play"/></svg>
+            <span id="startLabel">Start server</span>
+          </button>
+          <button class="btn btn-ghost btn-lg" id="openSettingsBtn" type="button">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+            <span>Server settings</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETTINGS · all remaining server details --------------------------->
+    <section class="stack" id="settingsView" hidden>
+      <div class="settings-head">
+        <div>
+          <span class="label">MYMUSICSERVER</span>
+          <h2>Settings</h2>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="settingsDoneBtn" type="button"><span>Done</span></button>
+      </div>
+
+      <!-- Music folder -->
       <div class="card section">
         <div class="section-head">
           <span class="label">MUSIC FOLDER</span>
@@ -158,7 +189,7 @@
         </button>
       </div>
 
-      <!-- 2 · Tailscale -->
+      <!-- Tailscale -->
       <div class="card section" id="tailscaleCard">
         <div class="section-head">
           <span class="label">REMOTE · TAILSCALE</span>
@@ -201,7 +232,7 @@
         </div>
       </div>
 
-      <!-- 3 · Connections (Anywhere only) -->
+      <!-- Connections (Anywhere only) -->
       <div class="card section" id="connectionCard">
         <div class="section-head">
           <span class="label">CONNECTIONS</span>
@@ -230,7 +261,7 @@
         </div>
       </div>
 
-      <!-- 4 · Port -->
+      <!-- Port -->
       <div class="card section" id="portCard">
         <div class="section-head">
           <label class="label" for="portInput">PORT</label>
@@ -244,16 +275,54 @@
         <div class="hint" id="portRunningHint" hidden>Stop the server to change the port.</div>
       </div>
 
-      <!-- 5 · Start / Refresh -->
       <div class="action-row">
-        <button class="btn btn-primary btn-lg" id="startBtn" type="button">
-          <svg viewBox="0 0 24 24"><use href="#i-play"/></svg>
-          <span id="startLabel">Start server</span>
-        </button>
         <button class="btn btn-ghost btn-lg" id="refreshBtn" type="button">
           <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.1"/><path d="M20 4.5V11h-6.3"/></svg>
           <span>Refresh network</span>
         </button>
+      </div>
+
+      <!-- Application update -->
+      <div class="card section" id="updateCard">
+        <div class="section-head">
+          <span class="label">APPLICATION UPDATE</span>
+          <span class="mini" id="updateStateBadge">Not checked</span>
+        </div>
+        <div class="detail-row"><span>Installed</span><code id="updateCurrentVersion">—</code></div>
+        <div class="detail-row"><span>Latest</span><code id="updateLatestVersion">—</code></div>
+        <div aria-label="Update progress" class="update-progress" hidden id="updateProgress" role="progressbar"><span id="updateProgressFill"></span></div>
+        <p class="update-status" id="updateStatus">Check for the newest MyMusicServer release.</p>
+        <div class="btn-row" id="updateActions">
+          <button class="btn btn-ghost btn-sm" id="checkUpdateBtn" type="button">
+            <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.1"/><path d="M20 4.5V11h-6.3"/></svg>
+            <span id="checkUpdateLabel">Check for updates</span>
+          </button>
+          <button class="btn btn-primary btn-sm" hidden id="downloadUpdateBtn" type="button">
+            <svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19.5h14"/></svg>
+            <span id="downloadUpdateLabel">Download update</span>
+          </button>
+          <button class="btn btn-primary btn-sm" hidden id="installUpdateBtn" type="button">
+            <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-3 6.2"/><path d="M20 4.5V11h-6.3"/></svg>
+            <span id="installUpdateLabel">Restart &amp; install</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Remaining server details -->
+      <div class="card section" id="detailsCard">
+        <div class="section-head">
+          <span class="label">SERVER DETAILS</span>
+          <span class="mini" id="detailPhase">Stopped</span>
+        </div>
+        <div class="detail-row"><span>Music folder</span><code id="detailFolder">Not chosen</code></div>
+        <div class="detail-row"><span>Library</span><code id="detailLibrary">0 songs</code></div>
+        <div class="detail-row"><span>Version</span><code id="detailVersion">—</code></div>
+        <div class="detail-row"><span>Port</span><code id="detailPort">8080</code></div>
+        <div class="detail-row"><span>Wi-Fi address</span><code id="detailLan">Not detected</code></div>
+        <div class="detail-row"><span>Tailscale address</span><code id="detailTailscale">Not detected</code></div>
+        <div class="detail-row"><span>App data</span><code id="detailAppData">—</code></div>
+        <div class="detail-row"><span>Local data</span><code id="detailLocalData">—</code></div>
+        <div class="detail-row"><span>Helper</span><code id="detailHelper">—</code></div>
       </div>
     </section>
   </main>
@@ -270,6 +339,22 @@
     <div class="modal-actions">
       <button class="btn btn-ghost" id="confirmCancelBtn" type="button">Cancel</button>
       <button class="btn btn-danger" id="confirmRemoveBtn" type="button">Remove phone</button>
+    </div>
+  </div>
+</div>
+
+<!-- Update prompt -->
+<div aria-labelledby="updatePromptTitle" aria-modal="true" class="modal-scrim" hidden id="updatePrompt" role="dialog">
+  <div class="modal card update-modal">
+    <div class="modal-icon update-tone"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v8m0 0 3-3m-3 3-3-3M7.5 19.5h9"/></svg></div>
+    <span class="update-kicker" id="updatePromptKicker">Update available</span>
+    <h3 id="updatePromptTitle">A new MyMusicServer is ready</h3>
+    <p><strong id="updatePromptVersion">v0.3.0</strong></p>
+    <p id="updatePromptDetail">Download it now and keep using MyMusicServer while it downloads. You can also get it later from Settings.</p>
+    <span class="update-current" id="updatePromptCurrent"></span>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="updateLaterBtn" type="button">Later</button>
+      <button class="btn btn-primary" id="updateNowBtn" type="button">Download now</button>
     </div>
   </div>
 </div>

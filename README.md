@@ -15,9 +15,10 @@ home Wi-Fi or, through Tailscale, from anywhere.
   admin rights or VPN adapter on the laptop.
 - This repository contains the **server only**. The phone app is a separate
   client that speaks the HTTP API described below.
-- **Renamed from HomeTunes in 0.2.0.** Existing settings, pairing and built-in
-  Tailscale state in `%APPDATA%\HomeTunes` and `%LOCALAPPDATA%\HomeTunes` are
-  migrated automatically to `%APPDATA%\MyMusicServer` and
+- **Renamed from HomeTunes in 0.2.0; Settings and in-app updates arrived in
+  0.3.0.** Existing settings, pairing and built-in Tailscale state in
+  `%APPDATA%\HomeTunes` and `%LOCALAPPDATA%\HomeTunes` are migrated
+  automatically to `%APPDATA%\MyMusicServer` and
   `%LOCALAPPDATA%\MyMusicServer` on first launch. The phone app contract is
   unchanged: `hometunes://pair?...` links and the `/api/v1` API still work.
 - The server listens only on private LAN and Tailscale addresses, accepts only
@@ -96,7 +97,7 @@ too. The output is:
 
 ```
 dist\MyMusicServer.exe               portable app
-dist\MyMusicServer-Setup-0.2.0.exe   installer (versioned like MyPlayer-Setup-<version>.exe)
+dist\MyMusicServer-Setup-0.3.0.exe   installer (versioned like MyPlayer-Setup-<version>.exe)
 ```
 
 The installer mirrors MyPlayer's assisted setup: choose **Only for me** (default,
@@ -108,13 +109,21 @@ Settings > Installed apps, creates one Start-menu shortcut directly under
 Programs (no desktop shortcut), and removes the old `MyMusicServer` folder,
 desktop shortcut and registry entries left by earlier builds.
 
+`.github/workflows/release.yml` runs the tests and release build on
+`windows-latest`, builds the NSIS installer, writes `update.json` (with the
+portable exe URL and SHA-256) and `SHA256SUMS.txt`, uploads the Windows
+artifacts, and on the default branch publishes a GitHub Release tagged
+`v<version>` when that tag does not exist yet. Bump `version` in `Cargo.toml`
+to publish the next release; the in-app updater reads
+`releases/latest/download/update.json` from that release.
+
 Run the automated tests:
 
 ```bat
 cargo test
 ```
 
-The suite has 64 tests (26 unit tests, 18 API tests, 4 backend/lifecycle tests,
+The suite has 69 tests (31 unit tests, 18 API tests, 4 backend/lifecycle tests,
 13 library tests, 3 built-in Tailscale backend tests) and covers, among other
 things: pairing and key hashing, the one-client limit (including simultaneous
 pairing attempts), the 5-attempt lockout and code rotation, unauthenticated
@@ -142,19 +151,25 @@ The script runs `go vet`, builds `sidecar\bin\hometunes-tailscale.exe` with
 
 ## 3. Using the app
 
-The window is a compact, frameless, always-on-top black glass card. Before the
-server starts, one vertical column shows, in order: **Choose a music folder**,
-**Remote · Tailscale**, **Connections** (only **Anywhere (Tailscale)**), **Port**,
-**Start server**, and **Refresh network**. After starting, the QR code and the
-phone status appear at the top and the setup controls move below. After
-pairing, the window opens **Home** with the connected phone's name and the
-number of songs found in the folder.
+The window is a compact, frameless, always-on-top black glass card. The title
+bar has a **Settings** gear button beside the minimize button. All remaining
+server details live there: **Music folder**, **Remote · Tailscale**,
+**Connections** (only **Anywhere (Tailscale)**), **Port**, **Refresh network**,
+an **Application update** card and a **Server details** card with version,
+folder, library counts, network addresses and storage paths. To go back, press
+**Done**, the gear again, or `Esc`.
+
+Before the server starts, the main window shows a short summary card with the
+chosen folder, song count, **Start server** and **Server settings**. After
+starting, the QR code and the phone status appear at the top. After pairing,
+the window opens **Home** with the connected phone's name and the number of
+songs found in its folder.
 
 1. **Start `MyMusicServer.exe`.**
-2. **Music folder.** Press **Change music folder** (or **Choose a music
-   folder** on first run) and pick the top folder of your music. `.mp3` and
+2. **Music folder.** Open **Settings** (gear in the title bar or **Server
+   settings**) and press **Change music folder** (or **Choose a music folder** on first run) and pick the top folder of your music. `.mp3` and
    `.m4a` files in every subfolder are included.
-3. **Remote · Tailscale.** The switch turns the embedded Tailscale node on or
+3. **Remote · Tailscale.** In **Settings**, the switch turns the embedded Tailscale node on or
    off without installing Tailscale on Windows.
    - Turning it on starts the node and opens Tailscale's sign-in page in your
      default browser. Sign in with the same Tailscale account as your phone.
@@ -166,7 +181,7 @@ number of songs found in the folder.
      **Sign out** stops the node, forgets its identity on this computer and
      switches the node off. Removing the Tailscale app from Windows is not
      required.
-4. **Connections (Anywhere only).** The single **Anywhere (Tailscale)** option
+4. **Connections (Anywhere only).** In **Settings**, the single **Anywhere (Tailscale)** option
    is selected when Tailscale is connected; it is greyed out with a short hint
    until Tailscale is turned on and signed in. The **Server address** row shows
    the URL encoded in the QR code, with a copy button. Problems (port already
@@ -176,10 +191,10 @@ number of songs found in the folder.
    so the window stays responsive.
 5. **Port.** Default `8080`. It can only be changed while the server is
    stopped; invalid values show an inline message.
-6. **Start / Refresh.** **Start server** requires a chosen folder and a
+6. **Start / Refresh.** **Start server** on the stopped screen requires a chosen folder and a
    connected Tailscale address, scans the folder, and starts listening. While
-   running, the button becomes **Stop server**, which stops listening and
-   cancels active streams. **Refresh network** re-detects Wi-Fi and Tailscale
+   running, the window shows **Stop server** in the pair/home views, which stops listening and
+   cancels active streams. **Refresh network** (in **Settings**) re-detects Wi-Fi and Tailscale
    addresses while the server is stopped.
 7. **Phone pairing.**
    - After **Start server**, the QR code appears at the top, with the phone
@@ -200,7 +215,20 @@ number of songs found in the folder.
    - After 5 wrong codes, pairing is paused for 60 seconds, the code is rotated,
      and the card shows a live countdown. During the pause every attempt is
      refused with `429 too_many_attempts`.
-8. **Closing the window** stops the server and exits. Nothing runs in the
+8. **Updates.** Release builds check the latest GitHub Release a few seconds
+   after launch, and **Check for updates** in **Settings → Application update**
+   checks manually. The card shows installed/latest versions, download progress
+   and **Download update** / **Restart & install** actions; a MyPlayer-style
+   prompt also appears when an update is available or downloaded. The portable
+   `MyMusicServer-<version>.exe` is downloaded into
+   `%LOCALAPPDATA%\MyMusicServer\updates`, verified against the required
+   SHA-256 checksum in `update.json`, then a hidden PowerShell helper waits for
+   the current app to exit, swaps the executable in place and restarts it.
+   Per-user installs under
+   `%LOCALAPPDATA%\Programs\MyMusicServer` update the same way; an install under
+   `Program Files` needs a user who can write to that folder. Debug builds show
+   that updates are only available in the release build.
+9. **Closing the window** stops the server and exits. Nothing runs in the
    background.
 
 ### Saved settings
@@ -379,7 +407,7 @@ exactly like a header key.
 
 | Method and path | Auth | Result |
 | --- | --- | --- |
-| `GET /api/v1/status` | none | `200 {"name":"MyMusicServer","version":"0.2.0","paired":false}` |
+| `GET /api/v1/status` | none | `200 {"name":"MyMusicServer","version":"0.3.0","paired":false}` |
 | `POST /api/v1/pair` | none | Body `{"code":"123456","device_name":"Pixel 9"}`. `200 {"key":"<64 hex>"}` on success. Errors: `401 invalid_code`, `409 already_paired`, `429 too_many_attempts`, `400 bad_request`, `500 storage_error`. |
 | `DELETE /api/v1/pair` | key | Client self-unpair. `200 {"ok":true}`. The key is invalidated at once and a new pairing code is generated. |
 | `GET /api/v1/songs?offset=0&limit=100` | key | `200 {"total":4,"library_version":1,"songs":[ … ]}` |
@@ -498,7 +526,7 @@ curl.exe -s http://10.82.3.21:8080/api/v1/status
 ```
 
 ```json
-{"name":"MyMusicServer","version":"0.2.0","paired":false}
+{"name":"MyMusicServer","version":"0.3.0","paired":false}
 ```
 
 #### 2. Pair (no key)
@@ -846,11 +874,13 @@ built-in Tailscale off falls back to it automatically.
 | `src/pairing.rs` | Pairing state machine: codes, 5-attempt lockout, key generation and hashing, epoch for revocation. |
 | `src/net.rs` | LAN/Tailscale address discovery, access modes, peer allowlist, pairing URI, built-in/system address overlay. |
 | `src/tailscale.rs` | Built-in Tailscale controller: embeds and unpacks the helper, line-delimited JSON IPC, status snapshots, login URL validation/browser opening. |
+| `src/updater.rs` | In-app updater: fetches `update.json`, compares versions, downloads and SHA-256-verifies the portable exe, and launches the restart/swap helper. |
 | `src/settings.rs` | `%APPDATA%\MyMusicServer\settings.json` load/save (atomic, BOM-tolerant), local data paths, one-time migration from legacy `MyMusicServer` folders. |
 | `src/model.rs` | JSON types shared by the API and the library. |
 | `sidecar/main.go` | Go helper embedding a userspace Tailscale node with `tsnet`; tailnet listener forwards raw TCP to the random loopback upstream port. |
 | `sidecar/build.ps1` | Rebuilds `sidecar/bin/hometunes-tailscale.exe` (Go 1.27.5); `THIRD_PARTY_NOTICES.md` lists bundled licenses. |
 | `tests/` | Integration tests (`api.rs`, `library.rs`, `backend.rs`, `tailscale_backend.rs`) and the fixture library (`tests/fixtures`). |
+| `.github/workflows/release.yml` | Windows CI: tests, release build, NSIS installer, `update.json`/checksums, artifact upload and GitHub Release publishing. |
 
 ---
 
