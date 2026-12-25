@@ -8,6 +8,7 @@
 //! port and is never exposed here.
 
 use crate::backend::{whole_seconds_remaining, Backend, Phase, ServerStatus, ViewState};
+use crate::metrics::{ResourceUsage, UsageSampler};
 use crate::net::{self, AccessMode};
 use crate::tailscale::{open_auth_url, TailscaleStatus};
 use crate::updater::Updater;
@@ -21,7 +22,7 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
@@ -49,6 +50,8 @@ struct DesktopState {
     backend: Weak<Backend>,
     token: String,
     updater: Arc<Updater>,
+    /// Samples the process CPU/memory each time the UI polls the snapshot.
+    usage: Arc<Mutex<UsageSampler>>,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +96,7 @@ pub fn start_control_server(backend: Weak<Backend>) -> Result<ControlServer, Str
         backend,
         token: token.clone(),
         updater: updater.clone(),
+        usage: Arc::new(Mutex::new(UsageSampler::new())),
     };
 
     std::thread::Builder::new()
@@ -230,7 +234,12 @@ async fn state_handler(State(state): State<DesktopState>, headers: HeaderMap) ->
     let Ok(backend) = upgrade_backend(&state) else {
         return error_json(StatusCode::SERVICE_UNAVAILABLE, "The server is shutting down.");
     };
-    ok_json(state_json(&backend, &state.updater))
+    let usage = state
+        .usage
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .sample();
+    ok_json(state_json(&backend, &state.updater, usage))
 }
 
 async fn pairing_svg(
@@ -440,7 +449,7 @@ fn connection_copy(
     )
 }
 
-fn state_json(backend: &Backend, updater: &Updater) -> Value {
+fn state_json(backend: &Backend, updater: &Updater, usage: ResourceUsage) -> Value {
     let view = backend.snapshot();
     let status = backend.status();
     let core = backend.core();
@@ -492,6 +501,16 @@ fn state_json(backend: &Backend, updater: &Updater) -> Value {
         "running": running,
         "status": status_key(status),
         "statusLabel": status.label(),
+        "running": running,
+        "activeStreams": core.active_streams(),
+        "metrics": {
+            "cpuPercent": usage.cpu_percent,
+            "memoryBytes": usage.memory_bytes,
+            "memoryTotalBytes": usage.memory_total_bytes,
+            "memoryPercent": usage.memory_percent(),
+            "activeStreams": core.active_streams(),
+            "running": running,
+        },
         "scanning": view.scanning,
         "error": view.error,
         "folder": view.folder.as_ref().map(|path| path.display().to_string()),

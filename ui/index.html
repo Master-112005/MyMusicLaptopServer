@@ -159,6 +159,34 @@
 
       <div class="phone-list" id="homePhones"></div>
 
+      <div class="card usage-card" id="usageCard">
+        <div class="section-head">
+          <span class="label">LIVE SERVER USAGE</span>
+          <span class="usage-live"><span aria-hidden="true" class="status-dot pulse tone-violet"></span><span>Live</span></span>
+        </div>
+        <div class="usage-plot">
+          <canvas aria-label="Live graph of server CPU, memory, active streams and running state" class="usage-canvas" id="usageCanvas" role="img"></canvas>
+        </div>
+        <div aria-label="Graph legend" class="usage-legend" role="list">
+          <span class="usage-legend-item" role="listitem">
+            <span class="usage-legend-head"><i aria-hidden="true" class="usage-key usage-key-cpu"></i><span class="usage-legend-label">CPU</span></span>
+            <b id="usageCpuValue">—</b>
+          </span>
+          <span class="usage-legend-item" role="listitem">
+            <span class="usage-legend-head"><i aria-hidden="true" class="usage-key usage-key-memory"></i><span class="usage-legend-label">Memory</span></span>
+            <b id="usageMemoryValue">—</b>
+          </span>
+          <span class="usage-legend-item" role="listitem">
+            <span class="usage-legend-head"><i aria-hidden="true" class="usage-key usage-key-streams"></i><span class="usage-legend-label">Active streams</span></span>
+            <b id="usageStreamsValue">—</b>
+          </span>
+          <span class="usage-legend-item" role="listitem">
+            <span class="usage-legend-head"><i aria-hidden="true" class="usage-key usage-key-server"></i><span class="usage-legend-label">Server running</span></span>
+            <b id="usageServerValue">—</b>
+          </span>
+        </div>
+      </div>
+
       <div class="card songs-card">
         <div class="songs-head">
           <div>

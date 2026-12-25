@@ -10,7 +10,8 @@
 //! an in-flight stream as soon as the phone that opened it is removed.
 
 use crate::core::{Core, UnpairError};
-use crate::library::{read_cover, CoverData};
+use crate::covers::CoverKey;
+use crate::library::{read_cover, CoverData, SongEntry};
 use crate::model::{
     ErrorResponse, OkResponse, PairRequest, PairResponse, SongListResponse, StatusResponse,
     SERVER_NAME, SERVER_VERSION,
@@ -34,11 +35,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use tower::ServiceExt;
+use tower_http::compression::predicate::{Predicate, SizeAbove};
+use tower_http::compression::{CompressionLayer, CompressionLevel};
 use tower_http::services::ServeFile;
 
 pub const DEFAULT_PAGE_LIMIT: usize = 100;
 pub const MAX_PAGE_LIMIT: usize = 1000;
 pub const MAX_DEVICE_NAME_CHARS: usize = 80;
+/// Read size for audio streaming. Larger reads mean fewer disk round trips.
+const STREAM_CHUNK_BYTES: usize = 128 * 1024;
 
 /// Build the complete axum router. Peer filtering is applied to every route.
 pub fn router(core: Arc<Core>) -> Router {
@@ -58,8 +63,26 @@ pub fn router(core: Arc<Core>) -> Router {
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::map_response(utf8_json_charset))
+        // Library pages shrink a lot with gzip, which Android asks for by
+        // itself. Audio and images are already compressed and left alone.
+        .layer(
+            CompressionLayer::new()
+                .quality(CompressionLevel::Fastest)
+                .compress_when(SizeAbove::new(1024).and(is_json)),
+        )
         .layer(middleware::from_fn(restrict_peer))
         .with_state(core)
+}
+
+fn is_json(
+    _: StatusCode,
+    _: axum::http::Version,
+    headers: &HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().starts_with(b"application/json"))
 }
 
 /// Every JSON response (success or error) gets an explicit `charset=utf-8`.
@@ -473,6 +496,8 @@ struct GuardedBody<B> {
     inner: B,
     core: Arc<Core>,
     epoch: u64,
+    /// `Core::revocation_count` when authorization was last confirmed.
+    checked_at: Option<u64>,
     guard: Option<StreamGuard>,
     terminated: bool,
 }
@@ -483,6 +508,7 @@ impl<B> GuardedBody<B> {
             inner,
             core,
             epoch,
+            checked_at: None,
             guard: Some(guard),
             terminated: false,
         }
@@ -511,9 +537,13 @@ where
         if this.terminated {
             return Poll::Ready(None);
         }
-        if !this.core.stream_authorized(this.epoch) {
-            this.terminate();
-            return Poll::Ready(None);
+        let revocations = this.core.revocation_count();
+        if this.checked_at != Some(revocations) {
+            if !this.core.stream_authorized(this.epoch) {
+                this.terminate();
+                return Poll::Ready(None);
+            }
+            this.checked_at = Some(revocations);
         }
         match Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Ready(Some(Ok(frame))) => Poll::Ready(Some(Ok(frame))),
@@ -542,6 +572,16 @@ where
     }
 }
 
+/// `Core::resolve_song` touches the disk, which may be slow (a sleeping drive,
+/// a cloud-synced folder), so it must not run on a network worker thread.
+async fn resolve(core: &Arc<Core>, id: String) -> Option<SongEntry> {
+    let core = core.clone();
+    tokio::task::spawn_blocking(move || core.resolve_song(&id))
+        .await
+        .ok()
+        .flatten()
+}
+
 async fn stream_song(
     State(core): State<Arc<Core>>,
     AxumPath(id): AxumPath<String>,
@@ -557,7 +597,7 @@ async fn stream_song(
         Err(error) => return error.into_response(),
     };
 
-    let Some(entry) = core.resolve_song(&id) else {
+    let Some(entry) = resolve(&core, id).await else {
         return ApiError::not_found(
             "Song not found. It may have been removed from the music folder; try Rescan.",
         )
@@ -568,7 +608,7 @@ async fn stream_song(
 
     // ServeFile from tower-http handles Range / If-Range, 200, 206 and 416 and
     // reads the file in chunks through a ReaderStream.
-    let serve_file = ServeFile::new(&entry.path);
+    let serve_file = ServeFile::new(&entry.path).with_buf_chunk_size(STREAM_CHUNK_BYTES);
     let response = match serve_file.oneshot(request).await {
         Ok(response) => response,
         Err(infallible) => match infallible {},
@@ -663,6 +703,54 @@ fn thumbnail(cover: CoverData, size: u32) -> CoverData {
     }
 }
 
+/// The cover for a song, from the cache or read and resized now. Also returns
+/// the validator that lets a client keep its own copy.
+async fn load_cover(
+    core: &Arc<Core>,
+    path: std::path::PathBuf,
+    size: Option<u32>,
+) -> Result<Option<(Arc<CoverData>, String)>, tokio::task::JoinError> {
+    let stat_path = path.clone();
+    let metadata = tokio::task::spawn_blocking(move || std::fs::metadata(stat_path)).await?;
+    let Ok(metadata) = metadata else {
+        return Ok(None);
+    };
+    let key = CoverKey {
+        file_len: metadata.len(),
+        modified: metadata.modified().ok(),
+        size: size.unwrap_or(0),
+        path,
+    };
+    let modified = key
+        .modified
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |age| age.as_nanos());
+    let etag = format!("\"{:x}-{modified:x}-{}\"", key.file_len, key.size);
+
+    if let Some(cover) = core.covers().get(&key) {
+        return Ok(Some((cover, etag)));
+    }
+    // The semaphore is never closed, so this cannot fail in practice.
+    let permit = core.covers().decoders.clone().acquire_owned().await.ok();
+    // Another request may have produced it while this one was waiting.
+    if let Some(cover) = core.covers().get(&key) {
+        return Ok(Some((cover, etag)));
+    }
+    let core = core.clone();
+    tokio::task::spawn_blocking(move || {
+        // Held until the work ends, even if the phone gives up on the request.
+        let _permit = permit;
+        let cover = read_cover(&key.path)?;
+        let cover = Arc::new(match size {
+            Some(size) => thumbnail(cover, size),
+            None => cover,
+        });
+        core.covers().insert(key, cover.clone());
+        Some((cover, etag))
+    })
+    .await
+}
+
 async fn cover_song(
     State(core): State<Arc<Core>>,
     AxumPath(id): AxumPath<String>,
@@ -677,7 +765,7 @@ async fn cover_song(
         return error.into_response();
     }
 
-    let Some(entry) = core.resolve_song(&id) else {
+    let Some(entry) = resolve(&core, id).await else {
         return ApiError::not_found(
             "Song not found. It may have been removed from the music folder; try Rescan.",
         )
@@ -685,17 +773,11 @@ async fn cover_song(
     };
 
     // `?size=N` returns a JPEG thumbnail no larger than N x N pixels.
-    let size = query.get("size").and_then(|value| value.parse::<u32>().ok());
-    let path = entry.path.clone();
-    let cover = match tokio::task::spawn_blocking(move || {
-        let cover = read_cover(&path)?;
-        Some(match size {
-            Some(size) => thumbnail(cover, size.clamp(64, 1024)),
-            None => cover,
-        })
-    })
-    .await
-    {
+    let size = query
+        .get("size")
+        .and_then(|value| value.parse::<u32>().ok())
+        .map(|size| size.clamp(64, 1024));
+    let cover = match load_cover(&core, entry.path, size).await {
         Ok(cover) => cover,
         Err(_) => {
             return ApiError::internal("Reading the embedded cover failed unexpectedly.")
@@ -703,7 +785,7 @@ async fn cover_song(
         }
     };
 
-    let Some(cover) = cover else {
+    let Some((cover, etag)) = cover else {
         return ApiError::new(
             StatusCode::NOT_FOUND,
             "cover_not_found",
@@ -712,15 +794,26 @@ async fn cover_song(
         .into_response();
     };
 
-    let content_type = HeaderValue::from_str(&cover.mime)
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    let length = cover.data.len().to_string();
-    let mut response = Response::new(Body::from(cover.data));
-    *response.status_mut() = StatusCode::OK;
+    let unchanged = headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|value| value.as_bytes() == etag.as_bytes());
+    let mut response = if unchanged {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        response
+    } else {
+        let content_type = HeaderValue::from_str(&cover.mime)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+        // The body borrows the cached picture instead of copying it.
+        let mut response = Response::new(Body::from(Bytes::from_owner(SharedCover(cover))));
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, content_type);
+        response
+    };
     let response_headers = response.headers_mut();
-    response_headers.insert(header::CONTENT_TYPE, content_type);
-    if let Ok(value) = HeaderValue::from_str(&length) {
-        response_headers.insert(header::CONTENT_LENGTH, value);
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response_headers.insert(header::ETAG, value);
     }
     response_headers.insert(
         header::CACHE_CONTROL,
@@ -728,6 +821,14 @@ async fn cover_song(
     );
     add_media_cors(response_headers);
     response
+}
+
+struct SharedCover(Arc<CoverData>);
+
+impl AsRef<[u8]> for SharedCover {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.data
+    }
 }
 
 #[cfg(test)]

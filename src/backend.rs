@@ -7,7 +7,7 @@
 
 use crate::api;
 use crate::core::Core;
-use crate::library::{scan_folder, ScanResult};
+use crate::library::ScanResult;
 use crate::net::{
     bind_error_message, detect_network, with_builtin_tailscale, AccessMode, NetworkInfo,
 };
@@ -142,7 +142,14 @@ enum Event {
         id: u64,
         error: String,
     },
+    AddedListenerEnded {
+        generation: u64,
+        ip: Ipv4Addr,
+    },
 }
+
+/// How often a running server checks whether a new network address appeared.
+const NETWORK_CHECK: Duration = Duration::from_secs(10);
 
 fn choose_mode(current: AccessMode, explicit: bool, network: &NetworkInfo) -> AccessMode {
     if explicit && network.ip_for(current).is_some() {
@@ -234,6 +241,9 @@ impl Backend {
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
+            // Tag reading, cover decoding and Tailscale helper calls all use
+            // blocking threads; a burst must not stall scans or requests.
+            .max_blocking_threads(32)
             .thread_name("hometunes-net")
             .enable_all()
             .build()
@@ -484,6 +494,13 @@ async fn run_actor(
         actor.refresh_tailscale_view();
     }
 
+    let mut network_check = tokio::time::interval_at(
+        tokio::time::Instant::now() + NETWORK_CHECK,
+        NETWORK_CHECK,
+    );
+    // If the laptop slept, check once when it wakes instead of a burst.
+    network_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         tokio::select! {
             biased;
@@ -491,7 +508,7 @@ async fn run_actor(
                 match command {
                     Some(Command::Shutdown) | None => {
                         actor.cancel_work();
-                        actor.tailscale.shutdown();
+                        tokio::task::block_in_place(|| actor.tailscale.shutdown());
                         break;
                     }
                     Some(command) => actor.handle_command(command).await,
@@ -502,6 +519,9 @@ async fn run_actor(
                     Some(event) => actor.handle_event(event).await,
                     None => break,
                 }
+            }
+            _ = network_check.tick(), if actor.serving => {
+                actor.follow_network().await;
             }
         }
     }
@@ -644,7 +664,8 @@ impl Actor {
     /// Ask the helper to start the node. Failures from the helper are already
     /// recorded in its status; transport failures are recorded in the snapshot.
     fn start_tailscale_service(&mut self) {
-        let _ = self.tailscale.start();
+        // Helper calls wait for the Go process; keep them off the async workers.
+        let _ = tokio::task::block_in_place(|| self.tailscale.start());
         let status = self.tailscale.snapshot();
         self.edit_view(|view| view.tailscale = status);
     }
@@ -654,11 +675,11 @@ impl Actor {
             bridge.token.cancel();
             bridge.task.abort();
             if clear_listener {
-                let _ = self.tailscale.clear_listener();
+                let _ = tokio::task::block_in_place(|| self.tailscale.clear_listener());
             }
         } else if clear_listener && self.tailscale_enabled {
             // A listener may still be desired from before a failed start.
-            let _ = self.tailscale.clear_listener();
+            let _ = tokio::task::block_in_place(|| self.tailscale.clear_listener());
         }
     }
 
@@ -728,7 +749,7 @@ impl Actor {
             task,
         });
 
-        let result = self.tailscale.set_listener(public_port, upstream_port);
+        let result = tokio::task::block_in_place(|| self.tailscale.set_listener(public_port, upstream_port));
         let status = self.tailscale.snapshot();
         let error = match result {
             Ok(settled) => {
@@ -821,7 +842,7 @@ impl Actor {
             self.tailscale_login_requested = false;
             self.last_opened_auth_url.clear();
             self.stop_bridge(true);
-            let _ = self.tailscale.stop();
+            let _ = tokio::task::block_in_place(|| self.tailscale.stop());
             self.edit_view(|view| {
                 view.tailscale_open_error = None;
                 view.tailscale_bridge_error = None;
@@ -861,7 +882,7 @@ impl Actor {
         self.tailscale_login_requested = false;
         self.last_opened_auth_url.clear();
         self.stop_bridge(true);
-        let _ = self.tailscale.sign_out();
+        let _ = tokio::task::block_in_place(|| self.tailscale.sign_out());
         self.edit_view(|view| {
             view.tailscale_open_error = None;
             view.tailscale_bridge_error = None;
@@ -1025,8 +1046,10 @@ impl Actor {
 
         let events = self.events.clone();
         let scan_root = folder;
+        let core = self.core.clone();
         tokio::spawn(async move {
-            let scan_task = tokio::task::spawn_blocking(move || scan_folder(&scan_root));
+            let scan_core = core.clone();
+            let scan_task = tokio::task::spawn_blocking(move || scan_core.scan(&scan_root));
             let result = tokio::select! {
                 _ = token.cancelled() => {
                     // Dropping `listeners` here releases the bound port at once.
@@ -1083,8 +1106,9 @@ impl Actor {
         });
 
         let events = self.events.clone();
+        let core = self.core.clone();
         tokio::spawn(async move {
-            let scan_task = tokio::task::spawn_blocking(move || scan_folder(&folder));
+            let scan_task = tokio::task::spawn_blocking(move || core.scan(&folder));
             let result = tokio::select! {
                 _ = token.cancelled() => return,
                 joined = scan_task => match joined {
@@ -1176,14 +1200,83 @@ impl Actor {
             Event::TailnetBridgeEnded { id, error } => {
                 if self.tailnet_bridge.as_ref().map(|bridge| bridge.id) == Some(id) {
                     self.tailnet_bridge = None;
-                    let _ = self.tailscale.clear_listener();
+                    let _ = tokio::task::block_in_place(|| self.tailscale.clear_listener());
                     self.edit_view(|view| {
                         view.tailscale_bridge_error = Some(error);
                     });
                 }
             }
+            Event::AddedListenerEnded { generation, ip } => {
+                if generation == self.generation && self.running {
+                    self.direct_addrs.retain(|addr| *addr != ip);
+                    let bound = self.bound_addrs_now();
+                    self.edit_view(|view| view.bound_addrs = bound);
+                }
+            }
         }
     }
+
+    /// Pick up a LAN address that appeared after Start (for example Wi-Fi
+    /// reconnecting) and bind only addresses that are not already listening.
+    async fn follow_network(&mut self) {
+        if self.pinned_network.is_some() || !self.running || !self.serving {
+            return;
+        }
+        let network = detect_network();
+        if network == self.system_network {
+            return;
+        }
+        self.system_network = network;
+        let builtin_ip = self.builtin_ip();
+        let effective = with_builtin_tailscale(&self.system_network, builtin_ip);
+        let bound = self.bound_addrs_now();
+        self.edit_view(|view| {
+            let mode = choose_mode(view.access_mode, view.mode_explicit, &effective);
+            view.network = effective;
+            view.access_mode = mode;
+            view.bound_addrs = bound;
+        });
+
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let generation = self.generation;
+        let port = self.core.port();
+        for ip in new_addrs(&self.direct_addrs, &self.system_network) {
+            let Ok(listener) = TcpListener::bind(SocketAddr::from((ip, port))).await else {
+                // The address may be going away again; the next check retries.
+                continue;
+            };
+            self.direct_addrs.push(ip);
+            let core = self.core.clone();
+            let events = self.events.clone();
+            let shutdown = token.clone();
+            tokio::spawn(async move {
+                let app = api::router(core);
+                let result = axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(shutdown.clone().cancelled_owned())
+                .await;
+                if !shutdown.is_cancelled() {
+                    let _ = result;
+                    let _ = events.send(Event::AddedListenerEnded { generation, ip });
+                }
+            });
+        }
+        let bound = self.bound_addrs_now();
+        self.edit_view(|view| view.bound_addrs = bound);
+    }
+}
+
+/// Addresses in `network` that are not already listening in `known`.
+fn new_addrs(known: &[Ipv4Addr], network: &NetworkInfo) -> Vec<Ipv4Addr> {
+    network
+        .listen_addrs()
+        .into_iter()
+        .filter(|ip| !known.contains(ip))
+        .collect()
 }
 
 /// Serve the same router on every bound listener until the token is cancelled
@@ -1234,6 +1327,25 @@ async fn serve_listeners(
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_new_addresses_are_bound() {
+        let lan = Ipv4Addr::new(192, 168, 1, 5);
+        let tailscale = Ipv4Addr::new(100, 64, 0, 2);
+        let network = NetworkInfo {
+            lan_ip: Some(lan),
+            tailscale_ip: Some(tailscale),
+        };
+        // The address we started on is not bound a second time.
+        assert_eq!(new_addrs(&[lan], &network), vec![tailscale]);
+        assert!(new_addrs(&[lan, tailscale], &network).is_empty());
+        assert_eq!(new_addrs(&[], &network), vec![lan, tailscale]);
+    }
 }
 
 /// Small helper used by UI code that wants to describe a lockout countdown.

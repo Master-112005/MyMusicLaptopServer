@@ -10,6 +10,10 @@
   --fill-soft: rgba(255, 255, 255, 0.045);
   --on: rgba(255, 255, 255, 0.14);
   --tone: #959595;
+  --usage-cpu: #4ade80;
+  --usage-memory: #60a5fa;
+  --usage-streams: #fbbf24;
+  --usage-server: #a78bfa;
 }
 
 * {
@@ -956,6 +960,106 @@ svg {
 
 .songs-card > * + * {
   margin-top: 10px;
+}
+
+/* Live server usage graph --------------------------------------------- */
+.usage-card > * + * {
+  margin-top: 7px;
+}
+
+.usage-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.usage-live .status-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.usage-plot {
+  position: relative;
+  height: 118px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.usage-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.usage-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  padding: 0 1px;
+}
+
+.usage-legend-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.usage-legend-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.usage-key {
+  display: inline-block;
+  width: 11px;
+  height: 3px;
+  flex: none;
+  border-radius: 999px;
+}
+
+.usage-key-cpu {
+  background: var(--usage-cpu);
+}
+
+.usage-key-memory {
+  background: var(--usage-memory);
+}
+
+.usage-key-streams {
+  background: var(--usage-streams);
+}
+
+.usage-key-server {
+  background: var(--usage-server);
+}
+
+.usage-legend-label {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-legend-item b {
+  padding-left: 16px;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Error banner --------------------------------------------------------- */

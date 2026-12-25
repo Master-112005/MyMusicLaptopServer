@@ -894,3 +894,40 @@ async fn desktop_control_api_lists_both_phones_and_removes_one_by_id() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_state_includes_live_resource_metrics() {
+    let settings_dir = tempfile::tempdir().unwrap();
+    let backend = Arc::new(new_backend(settings_dir.path()));
+    let control = mymusicserver::desktop::start_control_server(Arc::downgrade(&backend)).unwrap();
+    let http = client();
+
+    let first = desktop_state(&http, control.port, &control.token).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let state = desktop_state(&http, control.port, &control.token).await;
+
+    let metrics = &state["metrics"];
+    assert!(metrics.is_object());
+    assert_eq!(state["activeStreams"], 0);
+    assert_eq!(metrics["activeStreams"], 0);
+    assert_eq!(metrics["running"], false);
+
+    let cpu = metrics["cpuPercent"].as_f64().expect("cpuPercent number");
+    assert!((0.0..=100.0).contains(&cpu));
+    let memory = metrics["memoryBytes"].as_u64().expect("memoryBytes number");
+    let memory_percent = metrics["memoryPercent"]
+        .as_f64()
+        .expect("memoryPercent number");
+    assert!((0.0..=100.0).contains(&memory_percent));
+    let total = metrics["memoryTotalBytes"]
+        .as_u64()
+        .expect("memoryTotalBytes number");
+    assert!(total == 0 || memory <= total);
+
+    // The first sample has no CPU delta yet, and the second one must still be
+    // a finite percentage (not null or negative).
+    let first_cpu = first["metrics"]["cpuPercent"]
+        .as_f64()
+        .expect("first cpuPercent number");
+    assert!((0.0..=100.0).contains(&first_cpu));
+}

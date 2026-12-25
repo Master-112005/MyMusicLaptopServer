@@ -6,15 +6,18 @@
 //! skipped and never aborts the scan.
 
 use crate::model::Song;
+use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{ItemKey, Tag};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
@@ -27,6 +30,9 @@ pub const UNKNOWN_ALBUM: &str = "Unknown Album";
 pub struct SongEntry {
     pub song: Song,
     pub path: PathBuf,
+    /// File modification time when the tags were read. Together with the size
+    /// it decides whether a later scan can reuse this entry.
+    pub modified: Option<SystemTime>,
     pub norm_title: String,
     pub norm_artist: String,
     pub norm_album: String,
@@ -192,13 +198,38 @@ fn has_embedded_cover(tag: &Tag) -> bool {
     tag.pictures().iter().any(|picture| !picture.data().is_empty())
 }
 
-fn read_song_entry(
-    path: &Path,
+impl SongEntry {
+    fn new(song: Song, path: PathBuf, modified: Option<SystemTime>) -> Self {
+        Self {
+            norm_title: normalize_for_search(&song.title),
+            norm_artist: normalize_for_search(&song.artist),
+            norm_album: normalize_for_search(&song.album),
+            norm_album_artist: normalize_for_search(&song.album_artist),
+            song,
+            path,
+            modified,
+        }
+    }
+}
+
+/// A supported audio file found by the directory walk.
+struct Candidate {
+    path: PathBuf,
     id: String,
     mime: &'static str,
-) -> Result<SongEntry, String> {
-    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    let size = metadata.len();
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+fn read_song_entry(candidate: &Candidate) -> Result<SongEntry, String> {
+    let Candidate {
+        path,
+        id,
+        mime,
+        size,
+        modified,
+    } = candidate;
+    let (id, mime, size) = (id.clone(), *mime, *size);
 
     let tagged = Probe::open(path)
         .map_err(|error| error.to_string())?
@@ -266,13 +297,8 @@ fn read_song_entry(
         )
     };
 
-    let norm_title = normalize_for_search(&title);
-    let norm_artist = normalize_for_search(&artist);
-    let norm_album = normalize_for_search(&album);
-    let norm_album_artist = normalize_for_search(&album_artist);
-
-    Ok(SongEntry {
-        song: Song {
+    Ok(SongEntry::new(
+        Song {
             id,
             title,
             artist,
@@ -287,11 +313,37 @@ fn read_song_entry(
             size,
             has_cover,
         },
-        path: path.to_path_buf(),
-        norm_title,
-        norm_artist,
-        norm_album,
-        norm_album_artist,
+        path.clone(),
+        *modified,
+    ))
+}
+
+/// Read the tags of every candidate on a few threads. A file that cannot be
+/// parsed (even one that makes the parser panic) is only counted as skipped.
+fn read_all(candidates: &[Candidate]) -> Vec<SongEntry> {
+    let threads = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        // Leave room for playback and the rest of the laptop.
+        .min(4)
+        .min(candidates.len());
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut read = Vec::new();
+        while let Some(candidate) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if let Ok(Ok(entry)) = std::panic::catch_unwind(|| read_song_entry(candidate)) {
+                read.push(entry);
+            }
+        }
+        read
+    };
+    std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+        let mut entries = work();
+        for helper in helpers {
+            entries.extend(helper.join().unwrap_or_default());
+        }
+        entries
     })
 }
 
@@ -304,6 +356,15 @@ fn duration_to_millis(duration: Duration) -> u64 {
 /// The returned root is canonical. Symlinks and Windows reparse points are not
 /// followed outside the root (and file links are never served).
 pub fn scan_folder(folder: &Path) -> Result<ScanResult, String> {
+    scan_folder_reusing(folder, Vec::new())
+}
+
+/// Like `scan_folder`, but files whose size and modification time still match
+/// an entry in `previous` are not opened or parsed again.
+pub fn scan_folder_reusing(
+    folder: &Path,
+    previous: Vec<SongEntry>,
+) -> Result<ScanResult, String> {
     if !folder.exists() {
         return Err(format!("Music folder not found: {}", folder.display()));
     }
@@ -318,7 +379,12 @@ pub fn scan_folder(folder: &Path) -> Result<ScanResult, String> {
     fs::read_dir(&root)
         .map_err(|error| format!("Could not read music folder {}: {error}", folder.display()))?;
 
+    let mut previous: HashMap<PathBuf, SongEntry> = previous
+        .into_iter()
+        .map(|entry| (entry.path.clone(), entry))
+        .collect();
     let mut entries = Vec::new();
+    let mut candidates = Vec::new();
     let mut skipped = 0usize;
 
     let root_for_filter = root.clone();
@@ -370,27 +436,43 @@ pub fn scan_folder(folder: &Path) -> Result<ScanResult, String> {
             continue;
         };
 
-        let canonical = match fs::canonicalize(path) {
-            Ok(canonical) => canonical,
-            Err(_) => {
-                skipped += 1;
-                continue;
-            }
-        };
-        if !canonical.starts_with(&root) {
-            skipped += 1;
-            continue;
-        }
-        let Some(relative) = relative_path_string(&root, &canonical) else {
+        // The root is canonical, links are not followed and every directory
+        // was checked above, so this path is already inside the root. It is
+        // checked again each time the file is served.
+        let Some(relative) = relative_path_string(&root, path) else {
             skipped += 1;
             continue;
         };
+        let Ok(metadata) = entry.metadata() else {
+            skipped += 1;
+            continue;
+        };
+        let modified = metadata.modified().ok();
+        let size = metadata.len();
+        // The id depends on the chosen folder, which may differ from last time.
         let id = stable_id(&relative);
-        match read_song_entry(&canonical, id, mime) {
-            Ok(entry) => entries.push(entry),
-            Err(_) => skipped += 1,
+        match previous.remove(path) {
+            Some(known)
+                if modified.is_some()
+                    && known.modified == modified
+                    && known.song.size == size
+                    && known.song.id == id =>
+            {
+                entries.push(known);
+            }
+            _ => candidates.push(Candidate {
+                path: path.to_path_buf(),
+                id,
+                mime,
+                size,
+                modified,
+            }),
         }
     }
+
+    let read = read_all(&candidates);
+    skipped += candidates.len() - read.len();
+    entries.extend(read);
 
     entries.sort_by(|left, right| {
         left.norm_title
@@ -408,10 +490,71 @@ pub fn scan_folder(folder: &Path) -> Result<ScanResult, String> {
     })
 }
 
+/// Saved copy of the scanned tags, so a restart does not parse every file again.
+#[derive(Serialize, Deserialize)]
+struct Index {
+    version: String,
+    songs: Vec<IndexedSong>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct IndexedSong {
+    path: PathBuf,
+    modified: SystemTime,
+    song: Song,
+}
+
+/// Load a saved index. A missing, damaged or older index is simply ignored.
+pub fn load_index(file: &Path) -> Vec<SongEntry> {
+    let Some(index) = fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Index>(&bytes).ok())
+        .filter(|index| index.version == env!("CARGO_PKG_VERSION"))
+    else {
+        return Vec::new();
+    };
+    index
+        .songs
+        .into_iter()
+        .map(|saved| SongEntry::new(saved.song, saved.path, Some(saved.modified)))
+        .collect()
+}
+
+/// Save the index through a temporary file, so it is never left half-written.
+pub fn save_index(file: &Path, entries: &[SongEntry]) -> std::io::Result<()> {
+    let index = Index {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        songs: entries
+            .iter()
+            // JSON cannot hold a path that is not valid Unicode.
+            .filter(|entry| entry.path.to_str().is_some())
+            .filter_map(|entry| {
+                Some(IndexedSong {
+                    path: entry.path.clone(),
+                    modified: entry.modified?,
+                    song: entry.song.clone(),
+                })
+            })
+            .collect(),
+    };
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temp = file.with_extension("tmp");
+    fs::write(&temp, serde_json::to_vec(&index)?)?;
+    fs::rename(&temp, file)
+}
+
 /// Read the embedded cover from a song file on demand. Prefers the front cover
 /// and falls back to the first non-empty picture.
 pub fn read_cover(path: &Path) -> Option<CoverData> {
-    let tagged = Probe::open(path).ok()?.guess_file_type().ok()?.read().ok()?;
+    let tagged = Probe::open(path)
+        .ok()?
+        .options(ParseOptions::new().read_properties(false))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     let pictures = tag.pictures();
     let picture = pictures
@@ -506,6 +649,13 @@ pub fn search_page(
     (total, songs)
 }
 
+/// Re-verify at request time that a song's real path is a file that is still
+/// inside the scanned root.
+pub fn is_inside_root(path: &Path, root: &Path) -> bool {
+    fs::canonicalize(path)
+        .is_ok_and(|canonical| canonical.starts_with(root) && canonical.is_file())
+}
+
 /// The live library held by `Core`. `version` only increases when the scanned
 /// contents actually change, so clients can cache by `library_version`.
 #[derive(Debug, Default)]
@@ -576,6 +726,10 @@ impl Library {
         (self.entries.len(), self.skipped, self.version)
     }
 
+    pub fn entries(&self) -> &[SongEntry] {
+        &self.entries
+    }
+
     pub fn page(&self, offset: usize, limit: usize) -> (usize, Vec<Song>) {
         let total = self.entries.len();
         let songs = self
@@ -592,17 +746,18 @@ impl Library {
         search_page(&self.entries, query, offset, limit)
     }
 
-    /// Look up a song by id and re-verify at request time that its real path is
-    /// still inside the scanned root. Requests never supply filesystem paths.
-    pub fn resolve_song(&self, id: &str) -> Option<SongEntry> {
+    /// Look up a song and the root it must stay inside. This does no disk I/O;
+    /// the caller verifies the path with `is_inside_root` after releasing any
+    /// lock. Requests never supply filesystem paths.
+    pub fn lookup(&self, id: &str) -> Option<(SongEntry, PathBuf)> {
         let index = *self.by_id.get(id)?;
-        let entry = self.entries.get(index)?;
-        let root = self.root.as_ref()?;
-        let canonical = fs::canonicalize(&entry.path).ok()?;
-        if !canonical.starts_with(root) || !canonical.is_file() {
-            return None;
-        }
-        Some(entry.clone())
+        Some((self.entries.get(index)?.clone(), self.root.clone()?))
+    }
+
+    /// `lookup` plus the root check, for callers that hold no lock.
+    pub fn resolve_song(&self, id: &str) -> Option<SongEntry> {
+        let (entry, root) = self.lookup(id)?;
+        is_inside_root(&entry.path, &root).then_some(entry)
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "mymusicserver"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "MyMusicServer - a small Windows music server for up to two paired phones on the local network"
 license = "MIT"
@@ -34,7 +34,7 @@ tao = "0.38.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "sync", "signal", "time"] }
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.7.1", features = ["fs"] }
+tower-http = { version = "0.7.1", features = ["compression-gzip", "fs"] }
 unicode-normalization = "0.1"
 walkdir = "2"
 wry = "0.58.2"

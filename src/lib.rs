@@ -10,8 +10,10 @@
 pub mod api;
 pub mod backend;
 pub mod core;
+pub mod covers;
 pub mod desktop;
 pub mod library;
+pub mod metrics;
 pub mod model;
 pub mod net;
 pub mod pairing;

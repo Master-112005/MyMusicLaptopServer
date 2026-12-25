@@ -496,6 +496,7 @@ fn make_entry(id: usize, title: &str, artist: &str, album: &str, album_artist: &
             has_cover: false,
         },
         path: PathBuf::new(),
+        modified: None,
         norm_title: normalize_for_search(title),
         norm_artist: normalize_for_search(artist),
         norm_album: normalize_for_search(album),

@@ -17,7 +17,8 @@ your home Wi-Fi or, through Tailscale, from anywhere.
   client that speaks the HTTP API described below.
 - **Renamed from HomeTunes in 0.2.0; Settings and in-app updates arrived in
   0.3.0; two-phone pairing arrived in 0.4.0; the add-phone button on Home
-  arrived in 0.5.0.** Existing settings, pairing and built-in Tailscale state in `%APPDATA%\HomeTunes` and
+  arrived in 0.5.0; live usage graphs, cached covers and faster scans/streaming
+  arrived in 0.6.0.** Existing settings, pairing and built-in Tailscale state in `%APPDATA%\HomeTunes` and
   `%LOCALAPPDATA%\HomeTunes` are migrated automatically to
   `%APPDATA%\MyMusicServer` and `%LOCALAPPDATA%\MyMusicServer` on first launch.
   The phone app contract is unchanged: `hometunes://pair?...` links and the
@@ -98,7 +99,7 @@ too. The output is:
 
 ```
 dist\MyMusicServer.exe               portable app
-dist\MyMusicServer-Setup-0.5.0.exe   installer (versioned like MyPlayer-Setup-<version>.exe)
+dist\MyMusicServer-Setup-0.6.0.exe   installer (versioned like MyPlayer-Setup-<version>.exe)
 ```
 
 The installer mirrors MyPlayer's assisted setup: choose **Only for me** (default,
@@ -124,8 +125,8 @@ Run the automated tests:
 cargo test
 ```
 
-The suite has 74 tests (33 unit tests, 19 API tests, 6 backend/lifecycle tests,
-13 library tests, 3 built-in Tailscale backend tests) and covers, among other
+The suite has 83 tests (37 unit tests, 19 API tests, 7 backend/lifecycle tests,
+13 library tests, 4 performance tests, 3 built-in Tailscale backend tests) and covers, among other
 things: pairing and key hashing, the two-phone limit (including simultaneous
 pairing attempts and per-phone removal), the 5-attempt lockout and code rotation,
 unauthenticated access, search (accents, case, partial words, non-Latin scripts,
@@ -168,7 +169,11 @@ the number of songs found in its folder. While one phone is paired and a slot
 is free, the top of **Home** has a **+** button; pressing it shows the pairing
 QR code and 6-digit code at the top of **Home** so a second phone can be added.
 The panel closes on its own once the second phone pairs, and the **+** button
-is hidden when both slots are full.
+is hidden when both slots are full. Below the phone cards, **Home** shows a
+**Live server usage** graph: CPU, memory, active streams and the server running
+state are drawn as separate coloured lines (each line scales to its own recent
+range), with a legend underneath naming each colour and showing the latest
+reading.
 
 1. **Start `MyMusicServer.exe`.**
 2. **Music folder.** Open **Settings** (gear in the title bar or **Server
@@ -299,6 +304,15 @@ everything, including every paired phone.
   requested, and only by ID – no endpoint accepts a file path.
 - Music files are never modified, moved, renamed or deleted.
 
+**Scan index, covers and compression.** Files whose size and modification time
+did not change are not parsed again on a rescan; their tag metadata is kept in
+`library-index.json` next to `settings.json` so a restart skips re-reading
+unchanged files as well. A damaged index is ignored and rebuilt. Recently
+served covers and thumbnails are kept in a bounded in-memory cache (up to
+16 MiB) with ETag revalidation (`304 Not Modified`), and JSON responses over
+1 KiB are gzip-compressed when the client asks for it. Audio is streamed in
+128 KiB reads except when a Range request asks for smaller pieces.
+
 ---
 
 ## 4. Windows Firewall
@@ -426,7 +440,7 @@ exactly like a header key.
 
 | Method and path | Auth | Result |
 | --- | --- | --- |
-| `GET /api/v1/status` | none | `200 {"name":"MyMusicServer","version":"0.5.0","paired":false}` |
+| `GET /api/v1/status` | none | `200 {"name":"MyMusicServer","version":"0.6.0","paired":false}` |
 | `POST /api/v1/pair` | none | Body `{"code":"123456","device_name":"Pixel 9"}`. `200 {"key":"<64 hex>"}` on success. Errors: `401 invalid_code`, `409 already_paired`, `429 too_many_attempts`, `400 bad_request`, `500 storage_error`. |
 | `DELETE /api/v1/pair` | key | Client self-unpair. `200 {"ok":true}`. Only the calling phone's key is invalidated at once; any other paired phone stays connected, and a new pairing code is generated. |
 | `GET /api/v1/songs?offset=0&limit=100` | key | `200 {"total":4,"library_version":1,"songs":[ … ]}` |
@@ -548,7 +562,7 @@ curl.exe -s http://10.82.3.21:8080/api/v1/status
 ```
 
 ```json
-{"name":"MyMusicServer","version":"0.5.0","paired":false}
+{"name":"MyMusicServer","version":"0.6.0","paired":false}
 ```
 
 #### 2. Pair (no key)
@@ -893,8 +907,10 @@ built-in Tailscale off falls back to it automatically.
 | `ui/` | The interface: `index.html`, `styles.css`, `app.js`, `favicon.svg` (compiled into the exe via `include_str!`). |
 | `src/backend.rs` | Background actor that owns the server runtime: start/stop, scanning, rescan, listener tasks, status for the window. |
 | `src/api.rs` | axum router, auth, pairing/listing/search/cover handlers, streaming body with revocation. |
-| `src/core.rs` | Shared state: settings + pairing persistence, library, active-stream counter. |
-| `src/library.rs` | Recursive scanner, tag reading with lofty, stable IDs, search index and ranking, cover reading. |
+| `src/core.rs` | Shared state: settings + pairing persistence, library, active-stream counter, cover cache. |
+| `src/covers.rs` | Bounded LRU cache of recently served covers and thumbnails, with a limit on concurrent decodes. |
+| `src/library.rs` | Recursive parallel scanner with an unchanged-file index, tag reading with lofty, stable IDs, search index and ranking, cover reading. |
+| `src/metrics.rs` | Live process CPU/memory and server active-stream/running sampler for the Home graph. |
 | `src/pairing.rs` | Pairing state machine: codes, 5-attempt lockout, key generation and hashing, epoch for revocation. |
 | `src/net.rs` | LAN/Tailscale address discovery, access modes, peer allowlist, pairing URI, built-in/system address overlay. |
 | `src/tailscale.rs` | Built-in Tailscale controller: embeds and unpacks the helper, line-delimited JSON IPC, status snapshots, login URL validation/browser opening. |
@@ -903,7 +919,7 @@ built-in Tailscale off falls back to it automatically.
 | `src/model.rs` | JSON types shared by the API and the library. |
 | `sidecar/main.go` | Go helper embedding a userspace Tailscale node with `tsnet`; tailnet listener forwards raw TCP to the random loopback upstream port. |
 | `sidecar/build.ps1` | Rebuilds `sidecar/bin/hometunes-tailscale.exe` (Go 1.27.5); `THIRD_PARTY_NOTICES.md` lists bundled licenses. |
-| `tests/` | Integration tests (`api.rs`, `library.rs`, `backend.rs`, `tailscale_backend.rs`) and the fixture library (`tests/fixtures`). |
+| `tests/` | Integration tests (`api.rs`, `library.rs`, `backend.rs`, `performance.rs`, `tailscale_backend.rs`) and the fixture library (`tests/fixtures`). |
 | `.github/workflows/release.yml` | Windows CI: tests, release build, NSIS installer, `update.json`/checksums, artifact upload and GitHub Release publishing. |
 
 ---

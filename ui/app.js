@@ -10,11 +10,23 @@
   const TOKEN = new URLSearchParams(location.search).get('token') || '';
   const TOKEN_HEADER = 'x-mymusicserver-token';
   const POLL_MS = 350;
+  const HIDDEN_POLL_MS = 2000;
   const MAX_PAIRED_DEVICES = 2;
   const DEFAULT_PAIR_DESC =
     'Scan the QR code with the MyMusicServer phone app, or type this 6-digit code.';
   const DEFAULT_QR_UNAVAILABLE =
     'Turn on Tailscale and sign in, then press Refresh network.';
+  const USAGE_POINTS = 96;
+  const USAGE_COLORS = (() => {
+    const styles = getComputedStyle(document.documentElement);
+    const read = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
+    return {
+      cpu: read('--usage-cpu', '#4ade80'),
+      memory: read('--usage-memory', '#60a5fa'),
+      streams: read('--usage-streams', '#fbbf24'),
+      server: read('--usage-server', '#a78bfa'),
+    };
+  })();
 
   const TONE_CLASSES = ['tone-muted', 'tone-amber', 'tone-red', 'tone-green', 'tone-blue', 'tone-violet'];
   const numberFormat = new Intl.NumberFormat();
@@ -40,6 +52,7 @@
   let updatePromptDismissed = '';
   const pending = new Set();
   const lockout = { active: false, until: 0, total: 0 };
+  const usage = { samples: [], lastMetrics: null };
 
   // ---------------------------------------------------------------------
   // Small DOM helpers
@@ -198,6 +211,7 @@
       const next = await response.json();
       connectionError = null;
       applyState(next);
+      recordUsage(next);
     } catch {
       connectionError =
         'Lost contact with the MyMusicServer background process. Keep this window open; retrying…';
@@ -804,6 +818,167 @@
   }
 
   // ---------------------------------------------------------------------
+  // Live server usage graph
+  // ---------------------------------------------------------------------
+
+  function finiteNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : 0;
+  }
+
+  function clampNumber(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function niceCeiling(value) {
+    if (!(value > 0)) return 1;
+    const exponent = Math.floor(Math.log10(value));
+    const base = 10 ** exponent;
+    const fraction = value / base;
+    const nice =
+      fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10;
+    return nice * base;
+  }
+
+  function formatPercent(value) {
+    return `${clampNumber(finiteNumber(value), 0, 100).toFixed(1)}%`;
+  }
+
+  function formatMegabytes(bytes) {
+    const mb = Math.max(0, finiteNumber(bytes)) / 1048576;
+    return `${mb < 100 ? mb.toFixed(1) : Math.round(mb)} MB`;
+  }
+
+  function recordUsage(s) {
+    const metrics = s && s.metrics;
+    if (!metrics) return;
+    const sample = {
+      cpu: clampNumber(finiteNumber(metrics.cpuPercent), 0, 100),
+      memoryBytes: Math.max(0, finiteNumber(metrics.memoryBytes)),
+      memoryPercent: clampNumber(finiteNumber(metrics.memoryPercent), 0, 100),
+      streams: Math.max(0, finiteNumber(metrics.activeStreams)),
+      running: metrics.running ? 100 : 0,
+    };
+    usage.samples.push(sample);
+    while (usage.samples.length > USAGE_POINTS) usage.samples.shift();
+    usage.lastMetrics = metrics;
+    paintUsage(true);
+  }
+
+  function paintUsage(updateLegend) {
+    const samples = usage.samples;
+    const last = samples[samples.length - 1];
+    if (updateLegend && last) {
+      setText('usageCpuValue', formatPercent(last.cpu));
+      setText('usageMemoryValue', formatMegabytes(last.memoryBytes));
+      setText('usageStreamsValue', String(Math.round(last.streams)));
+      setText('usageServerValue', last.running ? 'Running' : 'Stopped');
+      const memoryValue = $('usageMemoryValue');
+      if (memoryValue) memoryValue.title = `${formatPercent(last.memoryPercent)} of total RAM`;
+    }
+
+    const canvas = $('usageCanvas');
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.floor(rect.width);
+    const height = Math.floor(rect.height);
+    if (width <= 0 || height <= 0) return;
+    const ratio = window.devicePixelRatio || 1;
+    const pixelWidth = Math.max(1, Math.round(width * ratio));
+    const pixelHeight = Math.max(1, Math.round(height * ratio));
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const padX = 8;
+    const padY = 9;
+    const plotWidth = width - padX * 2;
+    const plotHeight = height - padY * 2;
+    if (plotWidth <= 0 || plotHeight <= 0) return;
+
+    // Dashed guide lines at the top, middle and bottom of the plot.
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    for (let line = 0; line <= 2; line += 1) {
+      const y = padY + (plotHeight * line) / 2;
+      ctx.beginPath();
+      ctx.moveTo(padX, y);
+      ctx.lineTo(padX + plotWidth, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (samples.length === 0) return;
+
+    // Every line auto-scales to its own recent peak so small readings stay readable.
+    const peak = (pick) =>
+      samples.reduce((highest, sample) => Math.max(highest, pick(sample)), 0);
+    const cpuMax = Math.min(100, Math.max(5, niceCeiling(peak((sample) => sample.cpu) * 1.25)));
+    const memoryMax = niceCeiling(
+      Math.max((peak((sample) => sample.memoryBytes) / 1048576) * 1.25, 4)
+    );
+    const streamsMax = Math.max(4, niceCeiling(peak((sample) => sample.streams) * 1.25));
+    const series = [
+      { color: USAGE_COLORS.server, max: 100, value: (sample) => sample.running, step: true },
+      { color: USAGE_COLORS.streams, max: streamsMax, value: (sample) => sample.streams },
+      {
+        color: USAGE_COLORS.memory,
+        max: memoryMax,
+        value: (sample) => sample.memoryBytes / 1048576,
+      },
+      { color: USAGE_COLORS.cpu, max: cpuMax, value: (sample) => sample.cpu },
+    ];
+
+    const count = samples.length;
+    const stepX = plotWidth / (USAGE_POINTS - 1);
+    const startX = padX + plotWidth - (count - 1) * stepX;
+    series.forEach(({ color, max, value, step }) => {
+      if (!(max > 0)) return;
+      const pointX = (index) => startX + index * stepX;
+      const pointY = (sample) =>
+        padY + plotHeight - clampNumber(value(sample) / max, 0, 1) * plotHeight;
+
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 7;
+
+      if (count === 1) {
+        ctx.beginPath();
+        ctx.arc(pointX(0), pointY(samples[0]), 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(pointX(0), pointY(samples[0]));
+        for (let index = 1; index < count; index += 1) {
+          const x = pointX(index);
+          if (step) {
+            ctx.lineTo(x, pointY(samples[index - 1]));
+            ctx.lineTo(x, pointY(samples[index]));
+          } else {
+            ctx.lineTo(x, pointY(samples[index]));
+          }
+        }
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.beginPath();
+        ctx.arc(pointX(count - 1), pointY(samples[count - 1]), 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+  }
+
+  // ---------------------------------------------------------------------
   // Rendering
   // ---------------------------------------------------------------------
 
@@ -1038,6 +1213,7 @@
     tickLockout();
     updateQr(s);
     paintPort();
+    paintUsage(false);
 
     if (!loadedOnce) {
       loadedOnce = true;
@@ -1150,6 +1326,9 @@
       if (event.target === $('updatePrompt')) hideUpdatePrompt(true);
     });
 
+    // The graph canvas is sized in CSS pixels, so repaint when the window resizes.
+    window.addEventListener('resize', () => paintUsage(false));
+
     // Escape closes the update prompt, the confirm dialog or settings
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
@@ -1167,9 +1346,24 @@
   // Start
   // ---------------------------------------------------------------------
 
+  // Poll slowly while the window is hidden or minimized so the desktop app
+  // does not keep waking up for a page nobody is looking at.
+  let pollTimer = 0;
+  function schedulePoll() {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      await poll();
+      schedulePoll();
+    }, document.hidden ? HIDDEN_POLL_MS : POLL_MS);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) poll();
+    schedulePoll();
+  });
+
   wire();
   poll();
-  setInterval(poll, POLL_MS);
+  schedulePoll();
   setInterval(tickLockout, 100);
 })();
 

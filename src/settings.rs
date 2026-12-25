@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PORT: u16 = 8080;
@@ -197,7 +197,11 @@ pub fn load_settings(path: &Path) -> AppSettings {
             let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
             serde_json::from_str::<AppSettings>(text)
                 .map(AppSettings::sanitized)
-                .unwrap_or_default()
+                .unwrap_or_else(|_| {
+                    // Keep a copy: the next save overwrites the damaged file.
+                    let _ = fs::copy(path, path.with_extension("json.bad"));
+                    AppSettings::default()
+                })
         }
         Err(_) => AppSettings::default(),
     }
@@ -220,7 +224,12 @@ pub fn save_settings(path: &Path, settings: &AppSettings) -> io::Result<()> {
         .unwrap_or(SETTINGS_FILE_NAME);
     let temp_path = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
 
-    fs::write(&temp_path, json)?;
+    // Flush to disk before the rename, so a power cut cannot replace the
+    // settings (and the pairing) with an empty file.
+    let mut temp = fs::File::create(&temp_path)?;
+    temp.write_all(&json)?;
+    temp.sync_all()?;
+    drop(temp);
     if let Err(error) = fs::rename(&temp_path, path) {
         let _ = fs::remove_file(&temp_path);
         return Err(error);

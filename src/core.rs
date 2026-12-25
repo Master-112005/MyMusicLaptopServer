@@ -2,7 +2,10 @@
 //! the count of active streams. Both the HTTP handlers and the egui front-end
 //! hold an `Arc<Core>`.
 
-use crate::library::{Library, ScanResult, SongEntry};
+use crate::covers::CoverCache;
+use crate::library::{
+    is_inside_root, load_index, save_index, scan_folder_reusing, Library, ScanResult, SongEntry,
+};
 use crate::model::Song;
 use crate::pairing::{
     key_hash_from_hex, key_hash_to_hex, new_key, AuthError, PairError, PairingRuntime,
@@ -12,7 +15,7 @@ use crate::settings::{
     load_settings, save_settings, AppSettings, PairedDeviceSettings, PairingSettings,
 };
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -31,6 +34,10 @@ pub struct Core {
     inner: Mutex<Inner>,
     library: RwLock<Library>,
     active_streams: AtomicUsize,
+    /// Bumped whenever a phone is removed, so open streams only need the
+    /// pairing lock after something actually changed.
+    revocations: AtomicU64,
+    covers: CoverCache,
     settings_path: PathBuf,
 }
 
@@ -82,6 +89,8 @@ impl Core {
             inner: Mutex::new(Inner { settings, pairing }),
             library: RwLock::new(Library::new()),
             active_streams: AtomicUsize::new(0),
+            revocations: AtomicU64::new(0),
+            covers: CoverCache::default(),
             settings_path,
         })
     }
@@ -243,6 +252,7 @@ impl Core {
         if inner.pairing.unpair_with_key(key).is_none() {
             return Err(UnpairError::Unauthorized);
         }
+        self.revocations.fetch_add(1, Ordering::SeqCst);
 
         // Invalidate immediately, even if saving the settings file fails.
         inner.settings.pairing = pairing_settings_from(&inner.pairing);
@@ -257,6 +267,7 @@ impl Core {
         if !inner.pairing.unpair_device(id) {
             return Err("That phone is no longer paired.".to_owned());
         }
+        self.revocations.fetch_add(1, Ordering::SeqCst);
         inner.settings.pairing = pairing_settings_from(&inner.pairing);
         save_settings(&self.settings_path, &inner.settings)
             .map_err(|error| format!("Could not save settings: {error}"))
@@ -266,6 +277,7 @@ impl Core {
     pub fn remove_phone(&self) -> Result<(), String> {
         let mut inner = self.inner();
         inner.pairing.unpair_all();
+        self.revocations.fetch_add(1, Ordering::SeqCst);
         inner.settings.pairing = PairingSettings::default();
         save_settings(&self.settings_path, &inner.settings)
             .map_err(|error| format!("Could not save settings: {error}"))
@@ -275,6 +287,11 @@ impl Core {
     /// to a paired phone.
     pub fn stream_authorized(&self, epoch: u64) -> bool {
         self.inner().pairing.is_epoch_authorized(epoch)
+    }
+
+    /// Changes each time a phone is removed. See `stream_authorized`.
+    pub fn revocation_count(&self) -> u64 {
+        self.revocations.load(Ordering::SeqCst)
     }
 
     // ------------------------------------------------------------------
@@ -302,6 +319,24 @@ impl Core {
     // ------------------------------------------------------------------
     // Library
     // ------------------------------------------------------------------
+
+    /// Scan `folder`, reusing what is already known about unchanged files (from
+    /// the loaded library, or from the saved index after a restart). Blocking.
+    pub fn scan(&self, folder: &Path) -> Result<ScanResult, String> {
+        let index = self.settings_path.with_file_name("library-index.json");
+        let mut previous = self.library_read().entries().to_vec();
+        if previous.is_empty() {
+            previous = load_index(&index);
+        }
+        let scan = scan_folder_reusing(folder, previous)?;
+        // Only a cache: if it cannot be saved the next start is just slower.
+        let _ = save_index(&index, &scan.entries);
+        Ok(scan)
+    }
+
+    pub fn covers(&self) -> &CoverCache {
+        &self.covers
+    }
 
     /// Swap in a completed scan. Returns true if the library version changed.
     pub fn replace_library(&self, scan: ScanResult) -> bool {
@@ -333,8 +368,10 @@ impl Core {
 
     /// Resolve a song id to its entry, re-checking that the file still lives
     /// inside the scanned music folder.
+    /// This touches the disk, so async callers should use a blocking thread.
     pub fn resolve_song(&self, id: &str) -> Option<SongEntry> {
-        self.library_read().resolve_song(id)
+        let (entry, root) = self.library_read().lookup(id)?;
+        is_inside_root(&entry.path, &root).then_some(entry)
     }
 }
 
